@@ -1,0 +1,102 @@
+name: backend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Adjust these to match your AWS resources.
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: licorice-backend
+  ECS_CLUSTER: licorice
+  ECS_WEB_SERVICE: licorice-web
+  ECS_WORKER_SERVICE: licorice-worker
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: licorice
+          POSTGRES_PASSWORD: licorice
+          POSTGRES_DB: licorice
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://licorice:licorice@localhost:5432/licorice
+    steps:
+      - uses: actions/checkout@v4
+
+      # --- Backend: migrate + test ---
+      - uses: astral-sh/setup-uv@v5
+      - name: Install backend deps
+        working-directory: backend
+        run: uv sync --frozen
+      - name: Enable pgvector
+        working-directory: backend
+        run: |
+          uv run python - <<'PY'
+          import psycopg
+          with psycopg.connect("postgresql://licorice:licorice@localhost:5432/licorice", autocommit=True) as c:
+              c.execute("CREATE EXTENSION IF NOT EXISTS vector")
+          PY
+      - name: Migrate
+        working-directory: backend
+        run: uv run alembic upgrade head
+      - name: Test
+        working-directory: backend
+        run: uv run pytest -q
+
+      # --- Frontend: type-check + build gate ---
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci && npm run build
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # OIDC — no long-lived AWS keys
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - name: Build & push image
+        working-directory: backend
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          IMG="$REGISTRY/$ECR_REPOSITORY"
+          docker build -t "$IMG:${{ github.sha }}" -t "$IMG:latest" .
+          docker push "$IMG:${{ github.sha }}"
+          docker push "$IMG:latest"
+          echo "IMG=$IMG:${{ github.sha }}" >> "$GITHUB_ENV"
+
+      - name: Migrate (Neon) via the built image
+        run: |
+          docker run --rm -e DATABASE_URL="${{ secrets.NEON_DATABASE_URL }}" \
+            "$IMG" alembic upgrade head
+
+      - name: Deploy web + worker
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_WEB_SERVICE" --force-new-deployment
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_WORKER_SERVICE" --force-new-deployment
