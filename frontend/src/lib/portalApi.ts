@@ -1,11 +1,8 @@
 // Portal API — access is determined by the signed-in user's email (the backend
 // reads it from the Clerk session). There is no per-link token: every call just
 // sends the bearer token; the backend resolves what this email may do.
-import { CATEGORY_LABELS, type DDCategory, type DDStatus, type Redline, type Version } from "./api";
+import type { Redline, Version } from "./api";
 import { API_BASE, CLERK_ENABLED, DEV_USER } from "./config";
-
-export { CATEGORY_LABELS };
-export type { DDCategory, DDStatus };
 
 let portalTokenGetter: (() => Promise<string | null>) | null = null;
 export function setPortalTokenGetter(fn: (() => Promise<string | null>) | null) {
@@ -25,19 +22,17 @@ export interface AccessItem {
   deal_id: string;
   deal_name: string;
   role: PortalRole;
+  request_id: string | null;
+  request_name: string | null;
 }
 export interface PortalAccess {
   email: string;
   items: AccessItem[];
 }
-export interface PortalRequest {
+export interface PortalItem {
   id: string;
-  category: DDCategory;
   title: string;
   description: string | null;
-  status: DDStatus;
-  uploader_note: string | null;
-  not_applicable: boolean;
 }
 export interface PortalUpload {
   document_id: string;
@@ -46,13 +41,16 @@ export interface PortalUpload {
   version_count: number;
   filename: string;
   content_type: string | null;
-  dd_item_id: string | null;
+  item_id: string | null;
   created_at: string;
 }
-export interface PortalView {
+export interface PortalRequestView {
+  request_id: string;
+  request_name: string;
+  deal_id: string;
   deal_name: string;
   uploader_email: string;
-  requests: PortalRequest[];
+  items: PortalItem[];
   uploads: PortalUpload[];
 }
 export interface ClientMessage {
@@ -75,7 +73,6 @@ async function pjson<T>(res: Response): Promise<T> {
 async function pget<T>(path: string): Promise<T> {
   return pjson<T>(await fetch(`${API_BASE}/api${path}`, { headers: await authHeaders() }));
 }
-
 async function ppost<T>(path: string, body: unknown): Promise<T> {
   return pjson<T>(
     await fetch(`${API_BASE}/api${path}`, {
@@ -87,24 +84,62 @@ async function ppost<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const portalAccess = () => pget<PortalAccess>("/portal/access");
-export const dataRoomView = (dealId: string) =>
-  pget<PortalView>(`/portal/deals/${dealId}/data-room`);
 
-export async function portalUpdateRequest(
+// --- Per-request data room ---
+export const portalRequestView = (dealId: string, requestId: string) =>
+  pget<PortalRequestView>(`/portal/deals/${dealId}/requests/${requestId}`);
+
+export async function portalUpload(
   dealId: string,
+  requestId: string,
   itemId: string,
-  body: { note?: string | null; not_applicable?: boolean },
-): Promise<PortalRequest> {
-  return pjson<PortalRequest>(
-    await fetch(`${API_BASE}/api/portal/deals/${dealId}/requests/${itemId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", ...(await authHeaders()) },
-      body: JSON.stringify(body),
+  file: File,
+  documentId?: string,
+): Promise<PortalUpload> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("item_id", itemId);
+  if (documentId) form.append("document_id", documentId);
+  return pjson<PortalUpload>(
+    await fetch(`${API_BASE}/api/portal/deals/${dealId}/requests/${requestId}/uploads`, {
+      method: "POST",
+      headers: await authHeaders(),
+      body: form,
     }),
   );
 }
 
-// Client chat — multiple conversations per deal, like the attorney assistant.
+export const portalVersions = (dealId: string, requestId: string, documentId: string) =>
+  pget<Version[]>(`/portal/deals/${dealId}/requests/${requestId}/documents/${documentId}/versions`);
+
+export async function portalRedline(
+  dealId: string,
+  requestId: string,
+  documentId: string,
+  toVersionId: string,
+  fromVersionId?: string,
+): Promise<Redline> {
+  const params = new URLSearchParams({ to_version_id: toVersionId });
+  if (fromVersionId) params.set("from_version_id", fromVersionId);
+  return pget<Redline>(
+    `/portal/deals/${dealId}/requests/${requestId}/documents/${documentId}/redline?${params}`,
+  );
+}
+
+export async function portalFileBlob(
+  dealId: string,
+  requestId: string,
+  versionId: string,
+): Promise<Blob> {
+  const res = await fetch(
+    `${API_BASE}/api/portal/deals/${dealId}/requests/${requestId}/file/${versionId}`,
+    { headers: await authHeaders() },
+  );
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.blob();
+}
+
+// --- Client chat — multiple conversations per deal ---
 export const portalChatSessions = (dealId: string) =>
   pget<ChatSession[]>(`/portal/deals/${dealId}/chat/sessions`);
 export const portalCreateSession = (dealId: string, title = "New conversation") =>
@@ -128,45 +163,4 @@ export async function portalDeleteSession(dealId: string, sessionId: string) {
     headers: await authHeaders(),
   });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail ?? "Could not delete");
-}
-
-export async function portalUpload(
-  dealId: string,
-  ddItemId: string,
-  file: File,
-  documentId?: string,
-): Promise<PortalUpload> {
-  const form = new FormData();
-  form.append("file", file);
-  form.append("dd_item_id", ddItemId);
-  if (documentId) form.append("document_id", documentId);
-  return pjson<PortalUpload>(
-    await fetch(`${API_BASE}/api/portal/deals/${dealId}/uploads`, {
-      method: "POST",
-      headers: await authHeaders(),
-      body: form,
-    }),
-  );
-}
-
-export const portalVersions = (dealId: string, documentId: string) =>
-  pget<Version[]>(`/portal/deals/${dealId}/documents/${documentId}/versions`);
-
-export async function portalRedline(
-  dealId: string,
-  documentId: string,
-  toVersionId: string,
-  fromVersionId?: string,
-): Promise<Redline> {
-  const params = new URLSearchParams({ to_version_id: toVersionId });
-  if (fromVersionId) params.set("from_version_id", fromVersionId);
-  return pget<Redline>(`/portal/deals/${dealId}/documents/${documentId}/redline?${params}`);
-}
-
-export async function portalFileBlob(dealId: string, versionId: string): Promise<Blob> {
-  const res = await fetch(`${API_BASE}/api/portal/deals/${dealId}/file/${versionId}`, {
-    headers: await authHeaders(),
-  });
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return res.blob();
 }

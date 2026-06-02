@@ -1,17 +1,11 @@
-import enum
 import uuid
 
-from sqlalchemy import Enum, ForeignKey, String, Text
+from sqlalchemy import ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 from app.models.base import TimestampMixin, UUIDMixin
-
-
-class DealType(str, enum.Enum):
-    buy_side_mna = "buy_side_mna"
-    sell_side_mna = "sell_side_mna"
 
 
 class Deal(UUIDMixin, TimestampMixin, Base):
@@ -21,9 +15,13 @@ class Deal(UUIDMixin, TimestampMixin, Base):
     # the no-Clerk dev fallback. Firms/memberships are managed by Clerk, not here.
     org_id: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    type: Mapped[DealType] = mapped_column(Enum(DealType, name="deal_type"), nullable=False)
-    stage: Mapped[str] = mapped_column(String(100), default="prospect", nullable=False)
-    status: Mapped[str] = mapped_column(String(100), default="active", nullable=False)
+    # The deal's AI assistant persona name (assigned at creation); the project's
+    # inbound email is derived from it.
+    assistant_name: Mapped[str | None] = mapped_column(String(100))
+    # Open-ended description of what this project is (any practice area or study);
+    # set by the user after creation and used to ground the assistant, drafting,
+    # and the DD-checklist generator.
+    context: Mapped[str | None] = mapped_column(Text)
     # Unique inbound address for passive email capture (wired in Phase 1).
     project_email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     # 0-100 caution level for the client chatbot review gate (used in Phase 5).

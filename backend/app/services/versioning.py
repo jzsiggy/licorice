@@ -96,16 +96,18 @@ def store_and_create(
     email_id: uuid.UUID | None = None,
     grant_id: uuid.UUID | None = None,
     match_content: bool = False,
+    match_folder_id: uuid.UUID | None = None,
     document: Document | None = None,
 ) -> DocumentVersion:
     """Store raw bytes and create a version. When ``document`` is given the version
     is appended to it explicitly (e.g. the uploader chose which document to revise).
     Otherwise, with ``match_content`` set, content decides whether this revises an
-    existing document or starts a new one."""
+    existing document or starts a new one — ``match_folder_id`` confines that match
+    to one folder (e.g. a data-room request's folder)."""
     text = extract_text(data, filename, content_type) or None
 
     if document is None and match_content:
-        document = find_matching_document(db, deal_id, text, filename)
+        document = find_matching_document(db, deal_id, text, filename, folder_id=match_folder_id)
     if document is None:
         document = Document(deal_id=deal_id, title=filename or "Untitled")
         db.add(document)

@@ -1,7 +1,7 @@
 import uuid
 
 from app.core.db import SessionLocal
-from app.models.deal import Contact, Deal, DealType, Party
+from app.models.deal import Contact, Deal, Party
 from app.services.email_ingest import ingest_email, normalize_subject
 
 
@@ -16,7 +16,6 @@ def _seed_deal(db) -> tuple[Deal, Party]:
     deal = Deal(
         org_id="firm-test",
         name="D",
-        type=DealType.sell_side_mna,
         project_email=f"{uuid.uuid4().hex}@deals.licorice.ai",
     )
     db.add(deal)

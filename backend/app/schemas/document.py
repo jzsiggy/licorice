@@ -20,8 +20,6 @@ class DocumentOut(BaseModel):
     title: str
     current_version_id: uuid.UUID | None
     folder_id: uuid.UUID | None
-    # "diligence" (came through the data room) or "folder" (everything else).
-    kind: str
     version_count: int
     last_version_at: datetime | None
     latest_filename: str | None
@@ -53,6 +51,8 @@ class FolderOut(BaseModel):
     id: uuid.UUID
     name: str
     document_count: int
+    # Set when this folder was auto-created for a document request.
+    request_name: str | None = None
 
 
 class UploadInitIn(BaseModel):

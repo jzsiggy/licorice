@@ -13,18 +13,17 @@ from typing import TypedDict
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.llm.folder_route import route_to_folder
 from app.llm.participants import infer_participants
 from app.llm.summaries import summarize_email_thread
 from app.models.deal import Contact, Deal, Party
 from app.models.document import Document, VersionOrigin
 from app.models.email import Email, EmailThread
 from app.models.embedding import SourceType
-from app.models.folder import DocumentFolder
 from app.models.org import User
 from app.models.touchpoint import Touchpoint, TouchpointType
 from app.services import resend_client
 from app.services.extract import is_supported
+from app.services.foldering import auto_assign_folder
 from app.services.indexing import index_source
 from app.services.versioning import store_and_create
 
@@ -183,21 +182,6 @@ def _attachment_bytes(att: dict) -> bytes | None:
     return None
 
 
-def _find_or_create_folder(db: Session, deal_id: uuid.UUID, name: str) -> DocumentFolder:
-    existing = db.scalars(
-        select(DocumentFolder).where(
-            DocumentFolder.deal_id == deal_id,
-            func.lower(DocumentFolder.name) == name.lower(),
-        )
-    ).first()
-    if existing:
-        return existing
-    folder = DocumentFolder(deal_id=deal_id, name=name)
-    db.add(folder)
-    db.flush()
-    return folder
-
-
 def _store_attachments(db: Session, deal_id: uuid.UUID, email: NormalizedEmail, email_db_id) -> None:
     for att in email.get("attachments", []):
         filename = att.get("filename") or "attachment"
@@ -220,17 +204,11 @@ def _store_attachments(db: Session, deal_id: uuid.UUID, email: NormalizedEmail, 
             email_id=email_db_id,
             match_content=True,
         )
-        # A brand-new document (v1) gets AI-routed into a folder; revisions keep
-        # the folder the existing document is already filed under.
+        # A brand-new document gets AI-filed into a folder; revisions keep the
+        # folder the existing document is already in.
         document = db.get(Document, version.document_id)
-        if version.version_no == 1 and document is not None and document.folder_id is None:
-            existing_names = list(
-                db.scalars(
-                    select(DocumentFolder.name).where(DocumentFolder.deal_id == deal_id)
-                ).all()
-            )
-            name = route_to_folder(version.extracted_text or "", filename, existing_names)
-            document.folder_id = _find_or_create_folder(db, deal_id, name).id
+        if document is not None:
+            auto_assign_folder(db, deal_id, document, version.extracted_text, filename)
 
 
 def ingest_email(db: Session, deal: Deal, email: NormalizedEmail) -> Email:

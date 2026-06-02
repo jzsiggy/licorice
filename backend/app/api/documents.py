@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.db import DbSession
@@ -18,8 +18,10 @@ from app.schemas.document import (
     VersionOut,
 )
 from app.models.embedding import SourceType
+from app.services.doc_match import find_matching_document
 from app.services.doc_view import compute_redline, document_dto, version_dtos
 from app.services.extract import extract_text, is_supported
+from app.services.foldering import auto_assign_folder
 from app.services.indexing import index_source
 from app.services.storage import get_object_bytes, presign_download, presign_upload
 from app.services.versioning import create_version
@@ -93,8 +95,33 @@ def upload_complete(
         except Exception:  # noqa: BLE001
             text = None
 
-    # Manual uploads target a known document (chosen in the UI), so no content
-    # matching here — just append the version through the shared path.
+    # A "+ New version" upload targets a document that already has versions — append
+    # to it. A plain upload creates a fresh placeholder (no versions yet); for those,
+    # let content decide whether this is actually a revision/re-upload of an existing
+    # document so it collapses into a new version instead of a duplicate document.
+    has_versions = db.scalar(
+        select(func.count())
+        .select_from(DocumentVersion)
+        .where(DocumentVersion.document_id == document.id)
+    )
+    if not has_versions:
+        # Scope to the chosen folder when one was picked; deal-wide for "All".
+        match = find_matching_document(
+            db, deal_id, text, payload.filename,
+            folder_id=document.folder_id, exclude_id=document.id,
+        )
+        if match is not None and match.id != document.id:
+            placeholder, document = document, match
+            version = create_version(
+                db, document=document, deal_id=deal_id, filename=payload.filename,
+                content_type=payload.content_type, s3_key=payload.s3_key, text=text,
+                origin=VersionOrigin.uploaded, author_user_id=user.id,
+            )
+            db.delete(placeholder)  # empty placeholder the presign flow created
+            db.commit()
+            db.refresh(version)
+            return version
+
     version = create_version(
         db,
         document=document,
@@ -106,6 +133,8 @@ def upload_complete(
         origin=VersionOrigin.uploaded,
         author_user_id=user.id,
     )
+    # If no folder was chosen, AI-file it into an existing/new folder (never unfiled).
+    auto_assign_folder(db, deal_id, document, text, payload.filename)
     db.commit()
     db.refresh(version)
     return version

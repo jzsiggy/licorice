@@ -2,7 +2,7 @@ import uuid
 
 from app.core.db import SessionLocal
 from app.llm import folder_route
-from app.models.deal import Deal, DealType
+from app.models.deal import Deal
 from app.models.document import Document, DocumentVersion, VersionOrigin, VersionStatus
 from app.models.external import ExternalAccessGrant, ExternalRole
 from app.models.folder import DocumentFolder
@@ -13,7 +13,6 @@ def _seed_deal(db) -> Deal:
     deal = Deal(
         org_id="firm-test",
         name="D",
-        type=DealType.buy_side_mna,
         project_email=f"{uuid.uuid4().hex}@deals.licorice.ai",
     )
     db.add(deal)
@@ -56,7 +55,6 @@ def test_document_dto_folder_kind_and_counts():
         db.commit()
 
         dto = document_dto(db, doc)
-        assert dto.kind == "folder"
         assert dto.version_count == 2
         assert dto.folder_id == folder.id
         assert dto.latest_filename == "file-v2.pdf"
@@ -66,7 +64,7 @@ def test_document_dto_folder_kind_and_counts():
         db.close()
 
 
-def test_diligence_kind_and_data_room_provenance():
+def test_data_room_provenance():
     db = SessionLocal()
     try:
         deal = _seed_deal(db)
@@ -81,8 +79,7 @@ def test_diligence_kind_and_data_room_provenance():
         v = _version(db, doc, deal, 1, source="data room", grant_id=grant.id)
         db.commit()
 
-        dto = document_dto(db, doc)
-        assert dto.kind == "diligence"  # came through the data room
+        document_dto(db, doc)  # smoke: builds without error
         prov = version_provenance(db, v)
         assert prov.kind == "data_room"
         assert prov.actor == "seller@target.com"

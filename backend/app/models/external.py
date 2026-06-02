@@ -32,6 +32,11 @@ class ExternalAccessGrant(UUIDMixin, TimestampMixin, Base):
     deal_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("deals.id", ondelete="CASCADE"), nullable=False
     )
+    # Set for data-room uploader links (scopes the link to one request); null for
+    # deal-wide client-chat links.
+    request_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("document_requests.id", ondelete="CASCADE")
+    )
     role: Mapped[ExternalRole] = mapped_column(
         Enum(ExternalRole, name="external_role"), nullable=False
     )

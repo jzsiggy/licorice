@@ -47,7 +47,8 @@ function PortalLayout({ signOut }: { signOut: boolean }) {
           <Routes>
             <Route index element={<PortalEmptyState />} />
             <Route path="deals/:dealId" element={<PortalWorkspace />} />
-            <Route path="deals/:dealId/:section" element={<PortalWorkspace />} />
+            <Route path="deals/:dealId/chat" element={<PortalWorkspace />} />
+            <Route path="deals/:dealId/requests/:requestId" element={<PortalWorkspace />} />
             <Route path="*" element={<Navigate to="/portal" replace />} />
           </Routes>
         </main>

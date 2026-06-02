@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useMatch, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Navigate, useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Redline, Version } from "../../lib/api";
 import {
-  CATEGORY_LABELS,
-  dataRoomView,
   portalAccess,
   portalChatHistory,
   portalChatSend,
@@ -13,18 +11,20 @@ import {
   portalDeleteSession,
   portalFileBlob,
   portalRedline,
-  portalUpdateRequest,
+  portalRequestView,
   portalUpload,
   portalVersions,
-  type DDCategory,
-  type PortalRequest,
   type PortalUpload as PortalUploadDoc,
 } from "../../lib/portalApi";
+import { ChatMarkdown } from "../../components/ChatMarkdown";
 import { ConversationRail } from "../../components/ConversationRail";
+import { EmptyState, EmptyIcons, LineIcon } from "../../components/EmptyState";
 import { DocumentPreview, type PreviewAdapter } from "../../components/DocumentPreview";
 import { DocumentThumbnail } from "../../components/DocumentThumbnail";
 import { RailButton, Sidebar, SidebarHeader } from "../../components/Sidebar";
 import { UploadButton } from "../../components/UploadButton";
+import { useFileDrop } from "../../lib/useFileDrop";
+import type { PortalItem } from "../../lib/portalApi";
 
 function Centered({ children }: { children: React.ReactNode }) {
   return <div className="flex flex-1 items-center justify-center py-20 text-sm text-ink-700/50">{children}</div>;
@@ -33,8 +33,8 @@ function Centered({ children }: { children: React.ReactNode }) {
 interface DealAccess {
   deal_id: string;
   deal_name: string;
-  hasDataRoom: boolean;
   hasChat: boolean;
+  requests: { id: string; name: string }[];
 }
 
 function useDealAccess() {
@@ -44,20 +44,19 @@ function useDealAccess() {
     const d = byDeal.get(i.deal_id) ?? {
       deal_id: i.deal_id,
       deal_name: i.deal_name,
-      hasDataRoom: false,
       hasChat: false,
+      requests: [],
     };
-    if (i.role === "data_room_uploader") d.hasDataRoom = true;
     if (i.role === "client") d.hasChat = true;
+    if (i.role === "data_room_uploader" && i.request_id)
+      d.requests.push({ id: i.request_id, name: i.request_name ?? "Request" });
     byDeal.set(i.deal_id, d);
   }
   return { ...q, deals: [...byDeal.values()], email: q.data?.email };
 }
 
-/** Left rail: the deals this signed-in email can reach (mirrors the attorney
- *  Projects sidebar). */
+/** Left rail: the deals this signed-in email can reach. */
 export function PortalDealsSidebar() {
-  // Rendered outside <Routes>, so read the active deal from the URL directly.
   const match = useMatch("/portal/deals/:dealId/*");
   const dealId = match?.params.dealId;
   const navigate = useNavigate();
@@ -73,28 +72,43 @@ export function PortalDealsSidebar() {
             Nothing has been shared with {email ?? "this email"} yet.
           </p>
         )}
-        {deals.map((d) => (
-          <RailButton
-            key={d.deal_id}
-            active={d.deal_id === dealId}
-            onClick={() => navigate(`/portal/deals/${d.deal_id}`)}
-            serif
-            title={d.deal_name}
-            subtitle={[d.hasDataRoom && "Data room", d.hasChat && "Chat"].filter(Boolean).join(" · ")}
-          />
-        ))}
+        {deals.map((d) => {
+          const bits = [
+            d.requests.length && `${d.requests.length} request${d.requests.length === 1 ? "" : "s"}`,
+            d.hasChat && "Chat",
+          ].filter(Boolean) as string[];
+          return (
+            <RailButton
+              key={d.deal_id}
+              active={d.deal_id === dealId}
+              onClick={() => navigate(`/portal/deals/${d.deal_id}`)}
+              serif
+              title={d.deal_name}
+              subtitle={bits.join(" · ")}
+            />
+          );
+        })}
       </nav>
     </Sidebar>
   );
 }
 
 export function PortalEmptyState() {
-  return <Centered>Select a deal on the left.</Centered>;
+  return (
+    <EmptyState
+      tall
+      icon={<LineIcon>{EmptyIcons.inbox}</LineIcon>}
+      eyebrow="Deal portal"
+      title="Select a deal"
+      description="Choose a deal on the left to view its data room or chat about it."
+    />
+  );
 }
 
-/** Middle rail (deal options: data room / chat) + the chosen section's content. */
+/** Middle rail (the deal's requests + chat) and the chosen section's content. */
 export function PortalWorkspace() {
-  const { dealId = "", section } = useParams();
+  const { dealId = "", requestId } = useParams();
+  const { pathname } = useLocation();
   const navigate = useNavigate();
   const { deals, isLoading, isError, error } = useDealAccess();
 
@@ -104,13 +118,16 @@ export function PortalWorkspace() {
   const deal = deals.find((d) => d.deal_id === dealId);
   if (!deal) return <Centered>You don't have access to this deal.</Centered>;
 
+  const isChat = pathname.endsWith("/chat");
   const options = [
-    deal.hasDataRoom && { key: "data-room", label: "Data room", sub: "Upload requested documents" },
-    deal.hasChat && { key: "chat", label: "Chat", sub: "Ask about your deal" },
-  ].filter(Boolean) as { key: string; label: string; sub: string }[];
+    ...deal.requests.map((r) => ({ key: `requests/${r.id}`, id: r.id, label: r.name, sub: "Data room" })),
+    ...(deal.hasChat ? [{ key: "chat", id: null, label: "Chat", sub: "Ask about your deal" }] : []),
+  ];
 
-  if (!section && options[0]) return <Navigate to={`/portal/deals/${dealId}/${options[0].key}`} replace />;
-  const active = section ?? options[0]?.key;
+  if (!requestId && !isChat && options[0]) {
+    return <Navigate to={`/portal/deals/${dealId}/${options[0].key}`} replace />;
+  }
+  const activeKey = isChat ? "chat" : requestId ? `requests/${requestId}` : null;
 
   return (
     <div className="flex flex-1 overflow-hidden">
@@ -123,7 +140,7 @@ export function PortalWorkspace() {
           {options.map((o) => (
             <RailButton
               key={o.key}
-              active={active === o.key}
+              active={activeKey === o.key}
               onClick={() => navigate(`/portal/deals/${dealId}/${o.key}`)}
               title={o.label}
               subtitle={o.sub}
@@ -132,122 +149,93 @@ export function PortalWorkspace() {
         </nav>
       </aside>
 
-      <section key={`${dealId}-${active}`} className="flex flex-1 flex-col overflow-hidden">
-        {active === "chat" ? (
+      <section key={activeKey ?? "none"} className="flex flex-1 flex-col overflow-hidden">
+        {isChat ? (
           <PortalChat dealId={dealId} />
-        ) : active === "data-room" ? (
+        ) : requestId ? (
           <div className="animate-fade-in flex-1 overflow-y-auto p-6">
-            <DataRoomView dealId={dealId} />
+            <RequestDataRoom dealId={dealId} requestId={requestId} />
           </div>
         ) : (
-          <Centered>Choose an option.</Centered>
+          <EmptyState
+            tall
+            icon={<LineIcon>{EmptyIcons.inbox}</LineIcon>}
+            eyebrow="Deal portal"
+            title="Nothing shared yet"
+            description="There's nothing to show on this deal right now. Your attorney will share requests or open a chat when they're ready."
+          />
         )}
       </section>
     </div>
   );
 }
 
-/** Data room — same folder-rail style as the attorney Documents page. */
-function DataRoomView({ dealId }: { dealId: string }) {
+/** A request's data room: its items + this uploader's uploads, with upload + preview. */
+function RequestDataRoom({ dealId, requestId }: { dealId: string; requestId: string }) {
   const qc = useQueryClient();
-  const [category, setCategory] = useState<DDCategory | null>(null);
   const [preview, setPreview] = useState<PortalUploadDoc | null>(null);
   const [uploadingItem, setUploadingItem] = useState<string | null>(null);
+  const key = ["request-view", dealId, requestId];
 
   const { data, isError, error } = useQuery({
-    queryKey: ["data-room", dealId],
-    queryFn: () => dataRoomView(dealId),
+    queryKey: key,
+    queryFn: () => portalRequestView(dealId, requestId),
     retry: false,
   });
 
   const upload = useMutation({
     mutationFn: ({ itemId, file, documentId }: { itemId: string; file: File; documentId?: string }) =>
-      portalUpload(dealId, itemId, file, documentId),
+      portalUpload(dealId, requestId, itemId, file, documentId),
     onMutate: ({ itemId }) => setUploadingItem(itemId),
     onSettled: () => {
       setUploadingItem(null);
-      qc.invalidateQueries({ queryKey: ["data-room", dealId] });
+      qc.invalidateQueries({ queryKey: key });
     },
   });
-  const update = useMutation({
-    mutationFn: ({ itemId, body }: { itemId: string; body: { note?: string | null; not_applicable?: boolean } }) =>
-      portalUpdateRequest(dealId, itemId, body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["data-room", dealId] }),
-  });
-
-  const folders = useMemo(() => {
-    const byCat = new Map<DDCategory, PortalRequest[]>();
-    for (const r of data?.requests ?? []) {
-      const list = byCat.get(r.category) ?? [];
-      list.push(r);
-      byCat.set(r.category, list);
-    }
-    return byCat;
-  }, [data]);
 
   if (isError) return <Centered>{(error as Error).message}</Centered>;
   if (!data) return <Centered>Loading…</Centered>;
 
-  const categories = [...folders.keys()];
-  const active = category ?? categories[0] ?? null;
-  const docsByItem = (itemId: string) => data.uploads.filter((u) => u.dd_item_id === itemId);
+  const docsByItem = (itemId: string) => data.uploads.filter((u) => u.item_id === itemId);
 
   return (
     <div>
       <div className="mb-4">
         <div className="eyebrow text-brass-500">Data room</div>
-        <p className="text-sm text-ink-700/55">Upload responsive documents by topic.</p>
+        <h1 className="font-serif text-2xl text-ink-900">{data.request_name}</h1>
+        <p className="text-sm text-ink-700/55">Upload the requested documents.</p>
       </div>
 
-      {categories.length === 0 ? (
-        <p className="text-ink-700/60">No document requests yet.</p>
-      ) : (
-        <div className="flex gap-6">
-          <aside className="w-48 shrink-0">
-            <div className="eyebrow mb-2 text-brass-500">Folders</div>
-            <nav className="space-y-0.5">
-              {categories.map((cat) => {
-                const reqs = folders.get(cat)!;
-                const done = reqs.filter((r) => docsByItem(r.id).length || r.not_applicable).length;
-                return (
-                  <RailButton
-                    key={cat}
-                    active={active === cat}
-                    onClick={() => setCategory(cat)}
-                    title={CATEGORY_LABELS[cat]}
-                    badge={`${done}/${reqs.length}`}
-                  />
-                );
-              })}
-            </nav>
-          </aside>
-
-          <section className="min-w-0 flex-1 space-y-3">
-            {active &&
-              folders.get(active)!.map((r) => (
-                <RequestCard
-                  key={r.id}
-                  r={r}
-                  uploads={docsByItem(r.id)}
-                  uploading={uploadingItem === r.id}
-                  savingNa={update.isPending && update.variables?.itemId === r.id}
-                  onUpload={(f) => upload.mutate({ itemId: r.id, file: f })}
-                  onPreview={(u) => setPreview(u)}
-                  onUpdate={(body) => update.mutate({ itemId: r.id, body })}
-                />
-              ))}
-          </section>
-        </div>
-      )}
+      <div className="space-y-3">
+        {data.items.length === 0 && (
+          <EmptyState
+            icon={<LineIcon>{EmptyIcons.request}</LineIcon>}
+            eyebrow="Data room"
+            title="No documents requested yet"
+            description="When your attorney adds items to this request, they'll appear here for you to upload."
+          />
+        )}
+        {data.items.map((item) => (
+          <RequestItemCard
+            key={item.id}
+            item={item}
+            uploads={docsByItem(item.id)}
+            busy={uploadingItem === item.id}
+            onUpload={(f) => upload.mutate({ itemId: item.id, file: f })}
+            onPreview={setPreview}
+          />
+        ))}
+      </div>
 
       {preview && (
         <PortalDocPreview
           dealId={dealId}
+          requestId={requestId}
           doc={preview}
-          busy={uploadingItem === preview.dd_item_id}
+          busy={uploadingItem === preview.item_id}
           onUploadVersion={(f) =>
-            preview.dd_item_id &&
-            upload.mutate({ itemId: preview.dd_item_id, file: f, documentId: preview.document_id })
+            preview.item_id &&
+            upload.mutate({ itemId: preview.item_id, file: f, documentId: preview.document_id })
           }
           onClose={() => setPreview(null)}
         />
@@ -256,153 +244,87 @@ function DataRoomView({ dealId }: { dealId: string }) {
   );
 }
 
-/** One request in the data room: upload responsive docs, add a note, or mark N/A. */
-function RequestCard({
-  r,
+/** One request item: upload (click or drag-drop) + its uploaded documents. */
+function RequestItemCard({
+  item,
   uploads,
-  uploading,
-  savingNa,
+  busy,
   onUpload,
   onPreview,
-  onUpdate,
 }: {
-  r: PortalRequest;
+  item: PortalItem;
   uploads: PortalUploadDoc[];
-  uploading: boolean;
-  savingNa: boolean;
+  busy: boolean;
   onUpload: (file: File) => void;
   onPreview: (u: PortalUploadDoc) => void;
-  onUpdate: (body: { note?: string | null; not_applicable?: boolean }) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(r.uploader_note ?? "");
-  const na = r.not_applicable;
-
+  const drop = useFileDrop((files) => files.forEach(onUpload));
   return (
     <div
-      className={`rounded-xl border border-ink-900/10 bg-white p-4 shadow-sm transition ${na ? "opacity-60" : ""}`}
+      {...drop.handlers}
+      className={`rounded-xl border bg-white p-4 shadow-sm transition ${
+        drop.dragging ? "border-accent-400 ring-2 ring-accent-400/40" : "border-ink-900/10"
+      }`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className={`font-medium text-ink-900 ${na ? "line-through" : ""}`}>{r.title}</span>
-            {na && (
-              <span className="rounded-full bg-ink-900/10 px-2 py-0.5 text-[0.65rem] uppercase tracking-wide text-ink-700/60">
-                N/A
-              </span>
-            )}
-          </div>
-          {r.description && <p className="text-sm text-ink-700/55">{r.description}</p>}
+          <div className="font-medium text-ink-900">{item.title}</div>
+          {item.description && <p className="text-sm text-ink-700/55">{item.description}</p>}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            onClick={() => onUpdate({ not_applicable: !na })}
-            disabled={savingNa}
-            className="rounded-lg border border-ink-900/15 px-2.5 py-1.5 text-xs text-ink-700/70 transition hover:bg-paper-100 disabled:opacity-50"
-          >
-            {na ? "Mark applicable" : "Mark N/A"}
-          </button>
-          {!na && (
-            <UploadButton onPick={onUpload} busy={uploading} label="Upload" className="shrink-0" />
-          )}
-        </div>
+        <UploadButton onPick={onUpload} busy={busy} label="Upload" className="shrink-0" />
       </div>
-
-      {/* Note */}
-      <div className="mt-2">
-        {editing ? (
-          <div className="space-y-2">
-            <textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              rows={2}
-              placeholder="Add a note for the attorney (e.g. provided under separate cover, or why this doesn't apply)…"
-              className="w-full rounded-lg border border-ink-900/15 px-3 py-2 text-sm focus:border-accent-400 focus:outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => {
-                  setDraft(r.uploader_note ?? "");
-                  setEditing(false);
-                }}
-                className="rounded-lg px-2.5 py-1 text-xs text-ink-700/60 hover:bg-paper-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  onUpdate({ note: draft });
-                  setEditing(false);
-                }}
-                className="rounded-lg bg-accent-600 px-3 py-1 text-xs font-medium text-white hover:bg-accent-700"
-              >
-                Save note
-              </button>
-            </div>
-          </div>
-        ) : r.uploader_note ? (
-          <div className="rounded-lg bg-paper-100/70 px-3 py-2 text-sm text-ink-700/80">
-            <span className="text-ink-900">{r.uploader_note}</span>
-            <button
-              onClick={() => setEditing(true)}
-              className="ml-2 text-xs text-accent-600 hover:underline"
-            >
-              Edit
-            </button>
-          </div>
-        ) : (
-          <button onClick={() => setEditing(true)} className="text-xs text-accent-600 hover:underline">
-            + Add note
-          </button>
-        )}
-      </div>
-
-      {uploads.length > 0 && (
-        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {uploads.map((u) => (
-            <DocumentThumbnail
-              key={u.document_id}
-              title={u.filename}
-              filename={u.filename}
-              contentType={u.content_type}
-              versionCount={u.version_count}
-              lastAt={u.created_at}
-              onClick={() => onPreview(u)}
-            />
-          ))}
+      {drop.dragging ? (
+        <div className="mt-3 rounded-lg border-2 border-dashed border-accent-300 bg-accent-50/50 py-4 text-center text-sm font-medium text-accent-700">
+          Drop to upload
         </div>
+      ) : (
+        uploads.length > 0 && (
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {uploads.map((u) => (
+              <DocumentThumbnail
+                key={u.document_id}
+                title={u.filename}
+                filename={u.filename}
+                contentType={u.content_type}
+                versionCount={u.version_count}
+                lastAt={u.created_at}
+                onClick={() => onPreview(u)}
+              />
+            ))}
+          </div>
+        )
       )}
     </div>
   );
 }
 
-/** Loads a data-room document's versions then opens the shared preview, with an
- *  "upload new version" action that targets exactly this document. */
 function PortalDocPreview({
   dealId,
+  requestId,
   doc,
   busy,
   onUploadVersion,
   onClose,
 }: {
   dealId: string;
+  requestId: string;
   doc: PortalUploadDoc;
   busy: boolean;
   onUploadVersion: (file: File) => void;
   onClose: () => void;
 }) {
   const { data: versions } = useQuery({
-    queryKey: ["portal-versions", doc.document_id, doc.version_count],
-    queryFn: () => portalVersions(dealId, doc.document_id),
+    queryKey: ["portal-versions", requestId, doc.document_id, doc.version_count],
+    queryFn: () => portalVersions(dealId, requestId, doc.document_id),
   });
   if (!versions) return null;
 
   const adapter: PreviewAdapter = {
     title: doc.filename,
     versions: versions as Version[],
-    fetchBytes: (vid) => portalFileBlob(dealId, vid),
+    fetchBytes: (vid) => portalFileBlob(dealId, requestId, vid),
     fetchRedline: (toId, fromId): Promise<Redline> =>
-      portalRedline(dealId, doc.document_id, toId, fromId),
+      portalRedline(dealId, requestId, doc.document_id, toId, fromId),
   };
 
   return (
@@ -410,7 +332,7 @@ function PortalDocPreview({
       adapter={adapter}
       onClose={onClose}
       headerActions={
-        doc.dd_item_id ? (
+        doc.item_id ? (
           <UploadButton onPick={onUploadVersion} busy={busy} variant="ghost" label="+ New version" />
         ) : undefined
       }
@@ -424,13 +346,13 @@ const CHAT_EXAMPLES = [
   "What are the next steps for me?",
 ];
 
-/** The client chatbot — multiple conversations with a conversation rail; a fresh
- *  conversation is only persisted once a question is actually asked. */
+/** The client chatbot — multiple conversations, persisted only on first message. */
 function PortalChat({ dealId }: { dealId: string }) {
   const qc = useQueryClient();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [creating, setCreating] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
   const initedRef = useRef(false);
 
   const { data: sessions } = useQuery({
@@ -444,24 +366,26 @@ function PortalChat({ dealId }: { dealId: string }) {
     if (sessions.length) setSessionId(sessions[0].id);
   }, [sessions]);
 
-  const { data: messages } = useQuery({
-    queryKey: ["chat-msgs", sessionId],
-    enabled: !!sessionId,
-    queryFn: () => portalChatHistory(dealId, sessionId!),
-  });
-
-  const send = useMutation({
-    mutationFn: ({ sid, content }: { sid: string; content: string }) =>
-      portalChatSend(dealId, sid, content),
-    onSuccess: (_d, { sid }) => qc.invalidateQueries({ queryKey: ["chat-msgs", sid] }),
-  });
-
   const del = useMutation({
     mutationFn: (id: string) => portalDeleteSession(dealId, id),
     onSuccess: (_d, id) => {
       qc.invalidateQueries({ queryKey: ["chat-sessions", dealId] });
       setSessionId((prev) => (prev === id ? null : prev));
     },
+  });
+  const { data: messages } = useQuery({
+    queryKey: ["chat-msgs", sessionId],
+    enabled: !!sessionId,
+    queryFn: () => portalChatHistory(dealId, sessionId!),
+  });
+  const send = useMutation({
+    mutationFn: ({ sid, content }: { sid: string; content: string }) =>
+      portalChatSend(dealId, sid, content),
+    onSuccess: async (_d, { sid }) => {
+      await qc.invalidateQueries({ queryKey: ["chat-msgs", sid] });
+      setPending(null);
+    },
+    onError: () => setPending(null),
   });
 
   const busy = send.isPending || creating;
@@ -470,6 +394,7 @@ function PortalChat({ dealId }: { dealId: string }) {
     const q = (prefill ?? text).trim();
     if (!q || busy) return;
     setText("");
+    setPending(q); // optimistic — show the question immediately
     let sid = sessionId;
     if (!sid) {
       setCreating(true);
@@ -478,6 +403,9 @@ function PortalChat({ dealId }: { dealId: string }) {
         sid = s.id;
         setSessionId(sid);
         qc.invalidateQueries({ queryKey: ["chat-sessions", dealId] });
+      } catch {
+        setPending(null);
+        return;
       } finally {
         setCreating(false);
       }
@@ -485,8 +413,7 @@ function PortalChat({ dealId }: { dealId: string }) {
     send.mutate({ sid, content: q });
   }
 
-  const empty = !sessionId;
-
+  const empty = !sessionId && !pending;
   const promptBox = (
     <div className="rounded-2xl border border-ink-900/15 bg-white p-2 text-left shadow-lg shadow-ink-900/5 transition focus-within:border-accent-400 focus-within:ring-2 focus-within:ring-accent-500/15">
       <textarea
@@ -568,12 +495,25 @@ function PortalChat({ dealId }: { dealId: string }) {
                           Your attorney is reviewing this response and will get back to you.
                         </span>
                       ) : (
-                        <span className="whitespace-pre-wrap">{m.content}</span>
+                        <ChatMarkdown content={m.content} />
                       )}
                     </div>
                   ),
                 )}
-                {send.isPending && <p className="animate-pulse text-sm text-ink-700/45">Thinking…</p>}
+                {pending && (
+                  <>
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl bg-accent-600 px-4 py-2 text-sm text-white shadow-sm">
+                        {pending}
+                      </div>
+                    </div>
+                    <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-900/10 bg-white px-4 py-3 shadow-sm">
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-700/40 [animation-delay:-0.2s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-700/40 [animation-delay:-0.1s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-700/40" />
+                    </div>
+                  </>
+                )}
               </div>
             </div>
             <div className="px-6 pb-6">

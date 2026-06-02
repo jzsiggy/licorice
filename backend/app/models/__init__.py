@@ -7,18 +7,8 @@ from app.models.client_chat import (
     ClientChatSession,
     MessageStatus,
 )
-from app.models.deal import Contact, Deal, DealType, Party
-from app.models.diligence import (
-    CandidateStatus,
-    DDCategory,
-    DDFinding,
-    DDFindingCandidate,
-    DDItem,
-    DDStatus,
-    Priority,
-    Severity,
-    dd_item_documents,
-)
+from app.models.deal import Contact, Deal, Party
+from app.models.requests import DocumentRequest, RequestItem, request_item_documents
 from app.models.external import ExternalAccessGrant, ExternalRole
 from app.models.document import (
     Document,
@@ -35,7 +25,6 @@ from app.models.touchpoint import Touchpoint, TouchpointType
 __all__ = [
     "User",
     "Deal",
-    "DealType",
     "Party",
     "Contact",
     "Document",

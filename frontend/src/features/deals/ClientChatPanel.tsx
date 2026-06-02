@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Deal, type Grant, type PendingAnswer } from "../../lib/api";
 import { Button, Card, Input } from "../../components/ui";
+import { EmptyState, EmptyIcons, LineIcon } from "../../components/EmptyState";
 
 export function ClientChatPanel({ dealId }: { dealId: string }) {
   return (
@@ -80,7 +81,14 @@ function PendingReview({ dealId }: { dealId: string }) {
       <h2 className="font-serif text-lg text-accent-900">
         Answers awaiting review {pending?.length ? `(${pending.length})` : ""}
       </h2>
-      {pending?.length === 0 && <p className="text-sm text-slate-500">Nothing to review.</p>}
+      {pending?.length === 0 && (
+        <EmptyState
+          icon={<LineIcon>{EmptyIcons.chat}</LineIcon>}
+          eyebrow="Review queue"
+          title="All clear"
+          description="When a client asks something sensitive, the assistant's answer waits here for your approval before they see it."
+        />
+      )}
       {pending?.map((p) => (
         <div key={p.id} className="space-y-2 rounded-lg border border-slate-200 p-3">
           <div className="text-sm">
@@ -147,7 +155,11 @@ function ClientAccess({ dealId }: { dealId: string }) {
       <div className="flex items-end gap-2">
         <Input placeholder="client@company.com" value={email} onChange={(e) => setEmail(e.target.value)} />
         <Input placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
-        <Button onClick={() => email.trim() && create.mutate()} disabled={create.isPending}>
+        <Button
+          className="shrink-0"
+          onClick={() => email.trim() && create.mutate()}
+          disabled={create.isPending}
+        >
           Create link
         </Button>
       </div>
@@ -184,7 +196,11 @@ function ClientAccess({ dealId }: { dealId: string }) {
             </div>
           </div>
         ))}
-        {grants?.length === 0 && <p className="text-sm text-slate-500">No client links yet.</p>}
+        {grants?.length === 0 && (
+          <p className="py-2 text-sm text-slate-500">
+            No client links yet — invite your client above to create one.
+          </p>
+        )}
       </div>
     </Card>
   );

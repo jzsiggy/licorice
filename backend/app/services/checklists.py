@@ -1,73 +1,56 @@
-"""Generate starter due-diligence checklists for a deal.
+"""Suggest the items (documents to collect) for a document request.
 
-Claude tailors the list to the deal posture; a canonical M&A list is the
-fallback when Claude is unavailable. The attorney prunes whatever is generated.
+Claude proposes a checklist tailored to the project context and the request's name;
+a small generic fallback is used when Claude is unavailable. The user edits whatever
+is returned.
 """
 
 import json
 import logging
 
 from app.llm.client import complete
-from app.models.deal import DealType
-from app.models.diligence import DDCategory
 
 logger = logging.getLogger(__name__)
 
-_VALID = {c.value for c in DDCategory}
-
-# Canonical buy-side M&A diligence request list (also the no-Claude fallback).
-_CANONICAL: list[dict] = [
-    {"category": "corporate", "title": "Corporate organizational documents",
-     "description": "Charter, bylaws, org chart, cap table, and minute books."},
-    {"category": "corporate", "title": "Material contracts",
-     "description": "Material customer, supplier, partnership, and JV agreements."},
-    {"category": "financial", "title": "Financial statements",
-     "description": "Audited and management financials for the last three years."},
-    {"category": "financial", "title": "Indebtedness and financing",
-     "description": "Loan agreements, credit facilities, guarantees, and liens."},
-    {"category": "ip", "title": "Intellectual property schedule",
-     "description": "Registered and unregistered IP, licenses in/out, and assignments."},
-    {"category": "employment", "title": "Employment and benefits",
-     "description": "Employee census, offer letters, benefit plans, key-person agreements."},
-    {"category": "litigation", "title": "Litigation and disputes",
-     "description": "Pending or threatened litigation, settlements, and demand letters."},
-    {"category": "tax", "title": "Tax returns and matters",
-     "description": "Federal and state returns for three years, audits, and liabilities."},
-    {"category": "real_estate", "title": "Real property",
-     "description": "Owned and leased property, leases, and title documents."},
+# Generic fallback when Claude is off / context is empty.
+_FALLBACK: list[dict] = [
+    {"title": "Identification & authority", "description": "IDs, signatory authority, or entity formation documents."},
+    {"title": "Core agreement(s)", "description": "The main contract(s) or instrument(s) relevant to this matter."},
+    {"title": "Financial records", "description": "Statements, invoices, or schedules as applicable."},
+    {"title": "Correspondence", "description": "Relevant prior correspondence or notices."},
+    {"title": "Supporting exhibits", "description": "Any schedules, annexes, or supporting evidence."},
 ]
 
 _SYSTEM = (
-    "You are an M&A attorney preparing a due-diligence request list. Produce a "
-    "practical starter checklist of requests the deal team will send. Return ONLY "
-    "a JSON array of objects with keys: category, title, description. category MUST "
-    "be one of: corporate, financial, ip, employment, litigation, tax, real_estate. "
-    "Keep titles short; descriptions one sentence. 10-16 items across categories."
+    "You help a lawyer assemble a checklist of documents to REQUEST from another party "
+    "for a project. Given the project's context and the name/purpose of this request, "
+    "list the specific documents to ask for. It can be any practice area or a research "
+    "matter — tailor it. Return ONLY a JSON array of objects with keys: title (short), "
+    "description (one sentence). 5-12 items."
 )
 
 
-def generate_dd_checklist(deal_type: DealType) -> list[dict]:
-    posture = "buy-side (acquirer requesting from the target)" if deal_type == DealType.buy_side_mna else "sell-side (preparing the target's disclosure)"
-    reply = complete(
-        system=_SYSTEM,
-        user=f"Generate the due-diligence checklist for a {posture} M&A transaction.",
-        max_tokens=2000,
-    )
+def suggest_request_items(context: str | None, request_name: str | None) -> list[dict]:
+    prompt_bits = []
+    if context and context.strip():
+        prompt_bits.append(f"Project context: {context.strip()}")
+    if request_name and request_name.strip():
+        prompt_bits.append(f"Request: {request_name.strip()}")
+    if not prompt_bits:
+        return _FALLBACK
+
+    reply = complete(system=_SYSTEM, user="\n".join(prompt_bits), max_tokens=1500)
     if reply:
         try:
             text = reply.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
             data = json.loads(text)
             items = [
-                {
-                    "category": it["category"],
-                    "title": str(it["title"])[:500],
-                    "description": str(it.get("description") or "")[:2000],
-                }
+                {"title": str(it["title"])[:500], "description": str(it.get("description") or "")[:2000]}
                 for it in data
-                if isinstance(it, dict) and it.get("category") in _VALID and it.get("title")
+                if isinstance(it, dict) and it.get("title")
             ]
             if items:
                 return items
         except (json.JSONDecodeError, ValueError, KeyError, TypeError):
-            logger.warning("Could not parse generated checklist; using canonical fallback")
-    return _CANONICAL
+            logger.warning("Could not parse suggested request items; using fallback")
+    return _FALLBACK

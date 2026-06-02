@@ -56,3 +56,32 @@ export function DocumentThumbnail({
     </button>
   );
 }
+
+/** Optimistic placeholder shown while a file is uploading — same footprint as the
+ *  real tile so the layout doesn't jump when it's replaced. */
+export function PendingThumbnail({
+  filename,
+  contentType,
+}: {
+  filename: string;
+  contentType?: string | null;
+}) {
+  const t = docType(filename, contentType);
+  return (
+    <div className="flex w-full animate-slide-up items-start gap-3 rounded-xl border border-dashed border-accent-300/70 bg-accent-50/40 p-3 text-left">
+      <span
+        className={`mt-0.5 flex h-12 w-10 shrink-0 items-center justify-center rounded-md text-[0.6rem] font-bold ring-1 ${DOC_TYPE_COLOR[t.kind]} opacity-60`}
+      >
+        {t.ext}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium text-ink-900/80">{filename}</span>
+        <span className="mt-1 flex items-center gap-1.5 text-xs text-accent-700">
+          <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-accent-300 border-t-accent-600" />
+          Uploading…
+        </span>
+        <span className="mt-2 block h-2 w-2/3 animate-pulse rounded-full bg-ink-900/10" />
+      </span>
+    </div>
+  );
+}

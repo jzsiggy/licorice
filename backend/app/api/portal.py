@@ -12,7 +12,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, 
 from sqlalchemy import func, select
 
 from app.core.db import DbSession
-from app.core.portal import PortalEmail, grants_for_email, resolve_grant
+from app.core.portal import PortalEmail, grants_for_email, resolve_grant, resolve_request_grant
 from app.models.client_chat import (
     ChatRole,
     ClientChatMessage,
@@ -20,9 +20,9 @@ from app.models.client_chat import (
     MessageStatus,
 )
 from app.models.deal import Deal
-from app.models.diligence import DDItem, DDStatus
 from app.models.document import Document, DocumentVersion, VersionOrigin
 from app.models.external import ExternalRole
+from app.models.requests import DocumentRequest, RequestItem
 from app.schemas.client_chat import (
     ChatRenameIn,
     ChatSendIn,
@@ -30,11 +30,10 @@ from app.schemas.client_chat import (
     ChatSessionIn,
     ClientMessage,
 )
-from app.schemas.dataroom import PortalRequest, PortalUpload, PortalView, RequestUpdateIn
+from app.schemas.dataroom import PortalItem, PortalRequestView, PortalUpload
 from app.schemas.document import RedlineOut, VersionOut
 from app.schemas.portal import PortalAccess, PortalAccessItem
-from app.services.dd_review import review_upload
-from app.services.doc_view import compute_redline, is_diligence_document, version_dtos
+from app.services.doc_view import compute_redline, version_dtos
 from app.services.extract import is_supported
 from app.services.retrieval import client_answer
 from app.services.storage import get_object_bytes
@@ -45,36 +44,56 @@ router = APIRouter(prefix="/portal", tags=["portal"])
 
 @router.get("/access", response_model=PortalAccess)
 def my_access(db: DbSession, email: PortalEmail):
-    """Everything this signed-in email can reach, across deals."""
+    """Everything this signed-in email can reach. Uploader links are per-request."""
     items = []
     for g in grants_for_email(db, email):
         deal = db.get(Deal, g.deal_id)
-        if deal:
-            items.append(
-                PortalAccessItem(deal_id=deal.id, deal_name=deal.name, role=g.role.value)
+        if deal is None:
+            continue
+        request_id = request_name = None
+        if g.request_id:
+            req = db.get(DocumentRequest, g.request_id)
+            if req is None:
+                continue  # request deleted → link no longer resolves
+            request_id, request_name = req.id, req.name
+        items.append(
+            PortalAccessItem(
+                deal_id=deal.id, deal_name=deal.name, role=g.role.value,
+                request_id=request_id, request_name=request_name,
             )
+        )
     return PortalAccess(email=email, items=items)
 
 
-# --- Data room (uploader role) ---
+# --- Data room (uploader role, scoped to one request) ---
 
 
-def _item_for_document(db, document_id: uuid.UUID, deal_id: uuid.UUID) -> DDItem | None:
-    return db.scalars(
-        select(DDItem)
-        .join(DDItem.documents)
-        .where(DDItem.deal_id == deal_id, DocumentVersion.document_id == document_id)
-    ).first()
+def _upload_dto(db, ver: DocumentVersion, item_id: uuid.UUID | None) -> PortalUpload:
+    count = db.scalar(
+        select(func.count()).select_from(DocumentVersion).where(
+            DocumentVersion.document_id == ver.document_id
+        )
+    )
+    return PortalUpload(
+        document_id=ver.document_id, version_id=ver.id, version_no=ver.version_no,
+        version_count=int(count or 0), filename=ver.filename, content_type=ver.content_type,
+        item_id=item_id, created_at=ver.created_at,
+    )
 
 
-@router.get("/deals/{deal_id}/data-room", response_model=PortalView)
-def data_room(deal_id: uuid.UUID, db: DbSession, email: PortalEmail):
-    grant = resolve_grant(db, email, deal_id, ExternalRole.data_room_uploader)
+@router.get("/deals/{deal_id}/requests/{request_id}", response_model=PortalRequestView)
+def request_view(deal_id: uuid.UUID, request_id: uuid.UUID, db: DbSession, email: PortalEmail):
+    grant = resolve_request_grant(db, email, request_id)
+    req = db.get(DocumentRequest, request_id)
+    if req is None or req.deal_id != deal_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
     deal = db.get(Deal, deal_id)
-    requests = db.scalars(
-        select(DDItem).where(DDItem.deal_id == deal_id).order_by(DDItem.category)
-    ).all()
-    # The documents this uploader has contributed (grouped from their versions).
+
+    # This uploader's contributions, mapped to the item they were uploaded against.
+    item_by_version: dict[uuid.UUID, uuid.UUID] = {}
+    for item in req.items:
+        for ver in item.documents:
+            item_by_version[ver.id] = item.id
     versions = db.scalars(
         select(DocumentVersion)
         .where(DocumentVersion.grant_id == grant.id)
@@ -83,171 +102,130 @@ def data_room(deal_id: uuid.UUID, db: DbSession, email: PortalEmail):
     seen: set[uuid.UUID] = set()
     uploads = []
     for v in versions:
-        if v.document_id in seen:  # versions are newest-first → first hit is latest
+        if v.document_id in seen:
             continue
         seen.add(v.document_id)
-        item = _item_for_document(db, v.document_id, deal_id)
-        count = db.scalar(
-            select(func.count())
-            .select_from(DocumentVersion)
-            .where(DocumentVersion.document_id == v.document_id)
-        )
-        uploads.append(
-            PortalUpload(
-                document_id=v.document_id, version_id=v.id, version_no=v.version_no,
-                version_count=int(count or 0), filename=v.filename, content_type=v.content_type,
-                dd_item_id=item.id if item else None, created_at=v.created_at,
-            )
-        )
-    return PortalView(
-        deal_name=deal.name,
+        uploads.append(_upload_dto(db, v, item_by_version.get(v.id)))
+
+    return PortalRequestView(
+        request_id=req.id, request_name=req.name, deal_id=deal.id, deal_name=deal.name,
         uploader_email=email,
-        requests=[
-            PortalRequest(
-                id=i.id, category=i.category, title=i.title,
-                description=i.description, status=i.status,
-                uploader_note=i.uploader_note, not_applicable=i.not_applicable,
-            )
-            for i in requests
-        ],
+        items=[PortalItem(id=i.id, title=i.title, description=i.description) for i in req.items],
         uploads=uploads,
     )
 
 
-def _request_out(item: DDItem) -> PortalRequest:
-    return PortalRequest(
-        id=item.id, category=item.category, title=item.title, description=item.description,
-        status=item.status, uploader_note=item.uploader_note, not_applicable=item.not_applicable,
-    )
-
-
-@router.patch("/deals/{deal_id}/requests/{item_id}", response_model=PortalRequest)
-def update_request(
+@router.post(
+    "/deals/{deal_id}/requests/{request_id}/uploads",
+    response_model=PortalUpload,
+    status_code=status.HTTP_201_CREATED,
+)
+async def request_upload(
     deal_id: uuid.UUID,
-    item_id: uuid.UUID,
-    payload: RequestUpdateIn,
+    request_id: uuid.UUID,
     db: DbSession,
     email: PortalEmail,
-):
-    """The uploader annotates a request: set a note and/or mark it not applicable."""
-    resolve_grant(db, email, deal_id, ExternalRole.data_room_uploader)
-    item = db.get(DDItem, item_id)
-    if item is None or item.deal_id != deal_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
-    data = payload.model_dump(exclude_unset=True)
-    if "note" in data:
-        item.uploader_note = (data["note"] or "").strip() or None
-    if "not_applicable" in data:
-        item.not_applicable = bool(data["not_applicable"])
-    db.commit()
-    db.refresh(item)
-    return _request_out(item)
-
-
-@router.post("/deals/{deal_id}/uploads", response_model=PortalUpload, status_code=status.HTTP_201_CREATED)
-async def data_room_upload(
-    deal_id: uuid.UUID,
-    db: DbSession,
-    email: PortalEmail,
-    dd_item_id: Annotated[uuid.UUID, Form()],
+    item_id: Annotated[uuid.UUID, Form()],
     file: Annotated[UploadFile, File()],
     document_id: Annotated[uuid.UUID | None, Form()] = None,
 ):
-    """Upload a responsive document. With ``document_id`` the upload is a new version
-    of that specific document (the uploader clicked it); otherwise it's a new document
-    (content-matched to an existing one only when it's clearly a revision)."""
-    grant = resolve_grant(db, email, deal_id, ExternalRole.data_room_uploader)
+    """Upload a document for a request item. ``document_id`` adds a new version of an
+    existing uploaded document. No findings — the document gets an AI description."""
+    grant = resolve_request_grant(db, email, request_id)
     if not is_supported(file.filename, file.content_type):
         raise HTTPException(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             "Unsupported file type. Allowed: text, CSV, PDF, Word (.docx), Excel (.xlsx).",
         )
-    item = db.get(DDItem, dd_item_id)
-    if item is None or item.deal_id != deal_id:
+    req = db.get(DocumentRequest, request_id)
+    if req is None or req.deal_id != deal_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    item = db.get(RequestItem, item_id)
+    if item is None or item.request_id != request_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request item not found")
 
     target = None
     if document_id is not None:
         target = db.get(Document, document_id)
-        if target is None or target.deal_id != deal_id or not is_diligence_document(db, document_id):
+        if target is None or target.deal_id != deal_id or target.folder_id != req.folder_id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
 
-    deal = db.get(Deal, deal_id)
     data = await file.read()
+    # When the uploader didn't pick an existing document, let content decide whether
+    # this revises one already in the request's folder (a re-upload / revision) or is
+    # a new document. Matching is confined to this request's folder so it can't merge
+    # into the firm's other documents.
     version = store_and_create(
-        db,
-        deal_id=deal_id,
-        data=data,
-        filename=file.filename or "upload",
-        content_type=file.content_type,
-        origin=VersionOrigin.uploaded,
-        source="data room",
-        grant_id=grant.id,
-        document=target,
-        match_content=target is None,
+        db, deal_id=deal_id, data=data, filename=file.filename or "upload",
+        content_type=file.content_type, origin=VersionOrigin.uploaded, source="data room",
+        grant_id=grant.id, document=target,
+        match_content=target is None, match_folder_id=req.folder_id,
     )
+    # Land the document in the request's folder, and link the version to the item.
+    document = db.get(Document, version.document_id)
+    if document is not None and document.folder_id is None:
+        document.folder_id = req.folder_id
     if version not in item.documents:
         item.documents.append(version)
-    if item.status == DDStatus.open:
-        item.status = DDStatus.in_review
-    review_upload(db, deal, item, version)
     db.commit()
     db.refresh(version)
-    count = db.scalar(
-        select(func.count())
-        .select_from(DocumentVersion)
-        .where(DocumentVersion.document_id == version.document_id)
-    )
-    return PortalUpload(
-        document_id=version.document_id, version_id=version.id, version_no=version.version_no,
-        version_count=int(count or 0), filename=version.filename, content_type=version.content_type,
-        dd_item_id=item.id, created_at=version.created_at,
-    )
+    return _upload_dto(db, version, item.id)
 
 
 # --- Data room document preview (versions, file bytes, redline) ---
 
 
-def _portal_diligence_doc(db, email, deal_id: uuid.UUID, document_id: uuid.UUID) -> Document:
-    """Authorize the uploader and ensure the document is a previewable data-room doc."""
-    resolve_grant(db, email, deal_id, ExternalRole.data_room_uploader)
+def _portal_request_doc(db, email, request_id: uuid.UUID, document_id: uuid.UUID) -> tuple:
+    """Authorize the uploader for the request and confirm the document belongs to it
+    (its folder is the request's folder). Returns (request, document)."""
+    resolve_request_grant(db, email, request_id)
+    req = db.get(DocumentRequest, request_id)
     doc = db.get(Document, document_id)
-    if doc is None or doc.deal_id != deal_id or not is_diligence_document(db, document_id):
+    if req is None or doc is None or doc.deal_id != req.deal_id or doc.folder_id != req.folder_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    return doc
+    return req, doc
 
 
-@router.get("/deals/{deal_id}/documents/{document_id}/versions", response_model=list[VersionOut])
+@router.get(
+    "/deals/{deal_id}/requests/{request_id}/documents/{document_id}/versions",
+    response_model=list[VersionOut],
+)
 def portal_versions(
-    deal_id: uuid.UUID, document_id: uuid.UUID, db: DbSession, email: PortalEmail
+    deal_id: uuid.UUID, request_id: uuid.UUID, document_id: uuid.UUID, db: DbSession, email: PortalEmail
 ):
-    _portal_diligence_doc(db, email, deal_id, document_id)
+    _portal_request_doc(db, email, request_id, document_id)
     return version_dtos(db, document_id, deal_id)
 
 
-@router.get("/deals/{deal_id}/documents/{document_id}/redline", response_model=RedlineOut)
+@router.get(
+    "/deals/{deal_id}/requests/{request_id}/documents/{document_id}/redline",
+    response_model=RedlineOut,
+)
 def portal_redline(
     deal_id: uuid.UUID,
+    request_id: uuid.UUID,
     document_id: uuid.UUID,
     to_version_id: uuid.UUID,
     db: DbSession,
     email: PortalEmail,
     from_version_id: uuid.UUID | None = None,
 ):
-    _portal_diligence_doc(db, email, deal_id, document_id)
+    _portal_request_doc(db, email, request_id, document_id)
     result = compute_redline(db, document_id, deal_id, to_version_id, from_version_id)
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Version not found")
     return result
 
 
-@router.get("/deals/{deal_id}/file/{version_id}")
-def portal_file(deal_id: uuid.UUID, version_id: uuid.UUID, db: DbSession, email: PortalEmail):
-    """Stream a data-room version's bytes inline for the portal document preview."""
+@router.get("/deals/{deal_id}/requests/{request_id}/file/{version_id}")
+def portal_file(
+    deal_id: uuid.UUID, request_id: uuid.UUID, version_id: uuid.UUID, db: DbSession, email: PortalEmail
+):
+    """Stream a request document's bytes inline for the portal preview."""
     version = db.get(DocumentVersion, version_id)
     if version is None or version.deal_id != deal_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Version not found")
-    _portal_diligence_doc(db, email, deal_id, version.document_id)
+    _portal_request_doc(db, email, request_id, version.document_id)
     if not version.s3_key:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No file for this version")
     data = get_object_bytes(version.s3_key)

@@ -3,8 +3,6 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr
 
-from app.models.deal import DealType
-
 
 class ContactIn(BaseModel):
     name: str
@@ -37,14 +35,11 @@ class PartyOut(PartyIn):
 
 class DealIn(BaseModel):
     name: str
-    type: DealType
-    stage: str = "prospect"
-    status: str = "active"
+    context: str | None = None
 
 
 class DealUpdate(BaseModel):
-    stage: str | None = None
-    status: str | None = None
+    context: str | None = None  # open-ended "what this project is"
     review_gate_threshold: int | None = None  # 0-100 client-chat caution level
 
 
@@ -53,9 +48,8 @@ class DealOut(BaseModel):
     id: uuid.UUID
     org_id: str
     name: str
-    type: DealType
-    stage: str
-    status: str
+    assistant_name: str | None
+    context: str | None
     project_email: str
     review_gate_threshold: int
     created_at: datetime

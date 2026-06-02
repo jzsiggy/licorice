@@ -2,7 +2,7 @@ import uuid
 
 from app.core.db import SessionLocal
 from app.models.client_chat import ChatRole, ClientChatMessage, ClientChatSession, MessageStatus
-from app.models.deal import Deal, DealType
+from app.models.deal import Deal
 from app.models.external import ExternalAccessGrant, ExternalRole
 
 
@@ -12,7 +12,6 @@ def test_multiple_titled_sessions_per_grant():
         deal = Deal(
             org_id="firm-test",
             name="D",
-            type=DealType.sell_side_mna,
             project_email=f"{uuid.uuid4().hex}@deals.licorice.ai",
         )
         db.add(deal)

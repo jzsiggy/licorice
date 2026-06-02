@@ -7,6 +7,7 @@ import {
   type TouchpointType,
 } from "../../lib/api";
 import { Button, Card, Input } from "../../components/ui";
+import { EmptyState, EmptyIcons, LineIcon } from "../../components/EmptyState";
 
 const ICONS: Record<TouchpointType, string> = {
   email: "✉️",
@@ -50,9 +51,17 @@ export function TimelinePanel({ dealId, dealEmail }: { dealId: string; dealEmail
 
       <div className="space-y-2">
         {touchpoints?.length === 0 && (
-          <p className="text-sm text-slate-500">
-            No activity yet. CC the deal inbox or log a meeting/call/note below.
-          </p>
+          <EmptyState
+            icon={<LineIcon>{EmptyIcons.timeline}</LineIcon>}
+            eyebrow="Activity"
+            title="Nothing logged yet"
+            description={
+              <>
+                CC the deal inbox to capture correspondence automatically, or log a
+                meeting, call, or note below.
+              </>
+            }
+          />
         )}
         {touchpoints?.map((tp) => (
           <TimelineItem key={tp.id} dealId={dealId} tp={tp} />

@@ -38,7 +38,7 @@ export function UploadButton({
       <button
         onClick={() => ref.current?.click()}
         disabled={busy}
-        className={`inline-flex items-center justify-center rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.97] disabled:opacity-50 ${styles} ${className}`}
+        className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.97] disabled:opacity-50 ${styles} ${className}`}
       >
         {busy ? "Uploading…" : label}
       </button>

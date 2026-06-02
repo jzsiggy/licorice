@@ -114,7 +114,9 @@ def ask(
     )
     db.flush()
 
-    result = retrieval_answer(db, deal, payload.content)
+    result = retrieval_answer(
+        db, deal, payload.content, attachment_version_ids=payload.attachment_version_ids
+    )
     msg = AssistantMessage(
         conversation_id=conversation_id,
         role=MessageRole.assistant,
@@ -149,7 +151,7 @@ def generate_draft(
     hits = retrieve(db, deal_id, payload.instruction)
     context = "\n\n".join(f"{h.text}" for h in hits) or "(no prior deal content)"
     user_prompt = (
-        f"Deal: {deal.name} ({deal.type.value}).\n\n"
+        f"Project: {deal.name}. Context: {deal.context or 'n/a'}.\n\n"
         f"Relevant deal context:\n{context}\n\n"
         f"Drafting instruction: {payload.instruction}"
     )

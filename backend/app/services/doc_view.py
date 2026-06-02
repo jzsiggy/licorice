@@ -102,32 +102,15 @@ def compute_redline(
     )
 
 
-def is_diligence_document(db: Session, document_id: uuid.UUID) -> bool:
-    """True when any of the document's versions came through the data room."""
-    from sqlalchemy import func
-
-    n = db.scalar(
-        select(func.count())
-        .select_from(DocumentVersion)
-        .where(
-            DocumentVersion.document_id == document_id,
-            func.lower(DocumentVersion.source) == "data room",
-        )
-    )
-    return bool(n)
-
-
 def document_dto(db: Session, document: Document) -> DocumentOut:
     versions = _ordered_versions(db, document.id, document.deal_id)
     latest = versions[-1] if versions else None
-    kind = "diligence" if any((v.source or "").lower() == "data room" for v in versions) else "folder"
     return DocumentOut(
         id=document.id,
         deal_id=document.deal_id,
         title=document.title,
         current_version_id=document.current_version_id,
         folder_id=document.folder_id,
-        kind=kind,
         version_count=len(versions),
         last_version_at=latest.created_at if latest else None,
         latest_filename=latest.filename if latest else None,

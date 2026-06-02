@@ -1,11 +1,13 @@
+import { useState } from "react";
 import { NavLink, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Deal } from "../../lib/api";
+import { ProjectContextModal } from "../../components/ProjectContextModal";
 import { AssistantPanel } from "./AssistantPanel";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { TimelinePanel } from "./TimelinePanel";
 import { PartiesPanel } from "./PartiesPanel";
-import { DiligencePanel } from "./DiligencePanel";
+import { RequestsPanel } from "./RequestsPanel";
 import { ClientChatPanel } from "./ClientChatPanel";
 
 // Section registry — add new sections here and they appear in the second sidebar
@@ -14,13 +16,14 @@ const SECTIONS = [
   { key: "assistant", label: "Assistant" },
   { key: "documents", label: "Documents" },
   { key: "timeline", label: "Timeline" },
-  { key: "diligence", label: "Due diligence" },
+  { key: "requests", label: "Document requests" },
   { key: "client", label: "Client chat" },
   { key: "parties", label: "Parties & contacts" },
 ] as const;
 
 export function DealWorkspace() {
   const { dealId, section = "assistant" } = useParams<{ dealId: string; section?: string }>();
+  const [editingContext, setEditingContext] = useState(false);
 
   const { data: deal, isLoading } = useQuery({
     queryKey: ["deal", dealId],
@@ -35,14 +38,21 @@ export function DealWorkspace() {
         <div className="border-b border-slate-100 px-4 py-4">
           <div className="truncate font-serif text-base text-accent-900">{deal?.name ?? "…"}</div>
           {deal && (
-            <div className="mt-1.5 flex flex-wrap gap-1 text-xs">
-              <span className="rounded-full bg-accent-50 px-2 py-0.5 text-accent-700">
-                {deal.type === "buy_side_mna" ? "Buy-side" : "Sell-side"}
-              </span>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">
-                {deal.stage}
-              </span>
-            </div>
+            <>
+              <button
+                onClick={() => setEditingContext(true)}
+                className="group mt-1 block w-full text-left"
+                title="Edit context"
+              >
+                {deal.context ? (
+                  <span className="line-clamp-2 text-xs text-ink-700/60 group-hover:text-accent-700">
+                    {deal.context}
+                  </span>
+                ) : (
+                  <span className="text-xs text-accent-600 group-hover:underline">+ Add context</span>
+                )}
+              </button>
+            </>
           )}
         </div>
         <nav className="flex-1 px-2 py-2">
@@ -58,7 +68,16 @@ export function DealWorkspace() {
                 }`
               }
             >
-              {s.label}
+              {s.key === "assistant" ? (
+                <span className="block">
+                  <span className="font-semibold">{deal?.assistant_name ?? "Assistant"}</span>
+                  <span className="block text-[0.7rem] font-normal text-slate-400">
+                    your legal assistant
+                  </span>
+                </span>
+              ) : (
+                s.label
+              )}
             </NavLink>
           ))}
         </nav>
@@ -75,12 +94,20 @@ export function DealWorkspace() {
             {section === "timeline" && (
               <TimelinePanel dealId={deal.id} dealEmail={deal.project_email} />
             )}
-            {section === "diligence" && <DiligencePanel dealId={deal.id} />}
+            {section === "requests" && <RequestsPanel dealId={deal.id} />}
             {section === "client" && <ClientChatPanel dealId={deal.id} />}
             {section === "parties" && <PartiesPanel dealId={deal.id} />}
           </div>
         )}
       </section>
+
+      {editingContext && deal && (
+        <ProjectContextModal
+          dealId={deal.id}
+          initial={deal.context ?? ""}
+          onClose={() => setEditingContext(false)}
+        />
+      )}
     </div>
   );
 }

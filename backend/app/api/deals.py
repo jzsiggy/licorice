@@ -1,3 +1,4 @@
+import random
 import uuid
 
 from fastapi import APIRouter, HTTPException, status
@@ -22,21 +23,29 @@ from app.schemas.deal import (
 
 router = APIRouter(prefix="/deals", tags=["deals"])
 
+# Persona names assigned to each project's AI assistant on creation.
+_ASSISTANT_NAMES = [
+    "Ava", "Theo", "Mara", "Cleo", "Ravi", "Nora", "Silas", "Iris", "Felix", "Juno",
+    "Otis", "Vera", "Hugo", "Lena", "Ezra", "Mabel", "Cyrus", "Wren", "Dahlia", "Bruno",
+    "Etta", "Soren", "Liv", "Caspian", "Greta", "Milo", "Sage", "Rumi", "Odette", "Niko",
+]
 
-def _project_email(name: str) -> str:
-    slug = "".join(c for c in name.lower() if c.isalnum())[:24] or "deal"
-    return f"{slug}-{uuid.uuid4().hex[:8]}@{settings.inbound_email_domain}"
+
+def _project_email(assistant_name: str) -> str:
+    """Inbound address: the assistant's name + a short random suffix."""
+    slug = "".join(c for c in assistant_name.lower() if c.isalnum())[:24] or "assistant"
+    return f"{slug}-{uuid.uuid4().hex[:4]}@{settings.inbound_email_domain}"
 
 
 @router.post("", response_model=DealOut, status_code=status.HTTP_201_CREATED)
 def create_deal(payload: DealIn, db: DbSession, org_id: CurrentOrgId):
+    assistant_name = random.choice(_ASSISTANT_NAMES)
     deal = Deal(
         org_id=org_id,
         name=payload.name,
-        type=payload.type,
-        stage=payload.stage,
-        status=payload.status,
-        project_email=_project_email(payload.name),
+        context=payload.context,
+        assistant_name=assistant_name,
+        project_email=_project_email(assistant_name),
     )
     db.add(deal)
     db.commit()

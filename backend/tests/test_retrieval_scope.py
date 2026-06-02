@@ -3,7 +3,7 @@
 import uuid
 
 from app.core.db import SessionLocal
-from app.models.deal import Deal, DealType
+from app.models.deal import Deal
 from app.models.embedding import SourceType
 from app.services.indexing import index_source
 from app.services.retrieval import retrieve
@@ -13,7 +13,6 @@ def _deal(db, org_id) -> Deal:
     deal = Deal(
         org_id=org_id,
         name="D",
-        type=DealType.buy_side_mna,
         project_email=f"{uuid.uuid4().hex}@deals.licorice.ai",
     )
     db.add(deal)

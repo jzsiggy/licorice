@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Party } from "../../lib/api";
 import { Button, Card, Input } from "../../components/ui";
+import { EmptyState, EmptyIcons, LineIcon } from "../../components/EmptyState";
 
 export function PartiesPanel({ dealId }: { dealId: string }) {
   const qc = useQueryClient();
@@ -41,7 +42,14 @@ export function PartiesPanel({ dealId }: { dealId: string }) {
             <ContactList dealId={dealId} party={p} />
           </div>
         ))}
-        {parties?.length === 0 && <p className="text-sm text-slate-500">No parties yet.</p>}
+        {parties?.length === 0 && (
+          <EmptyState
+            icon={<LineIcon>{EmptyIcons.parties}</LineIcon>}
+            eyebrow="Parties & contacts"
+            title="No parties yet"
+            description="Anyone on the emails you capture is added here automatically. You can also add a party and their contacts by hand below."
+          />
+        )}
       </div>
 
       <div className="flex items-end gap-2 border-t border-slate-100 pt-3">

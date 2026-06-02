@@ -3,7 +3,7 @@
 import uuid
 
 from app.core.db import SessionLocal
-from app.models.deal import Deal, DealType
+from app.models.deal import Deal
 from app.models.document import Document, DocumentVersion, VersionOrigin, VersionStatus
 from app.models.embedding import SourceType
 from app.services.indexing import index_source
@@ -14,7 +14,7 @@ def test_client_retrieval_excludes_internal_and_unpublished():
     db = SessionLocal()
     try:
         deal = Deal(
-            org_id="firm-test", name="D", type=DealType.buy_side_mna,
+            org_id="firm-test", name="D",
             project_email=f"{uuid.uuid4().hex}@x.com",
         )
         db.add(deal)

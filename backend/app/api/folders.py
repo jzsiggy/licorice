@@ -10,6 +10,7 @@ from app.core.scoping import load_deal
 from app.core.security import CurrentOrgId
 from app.models.document import Document
 from app.models.folder import DocumentFolder
+from app.models.requests import DocumentRequest
 from app.schemas.document import FolderIn, FolderOut
 
 router = APIRouter(prefix="/deals/{deal_id}/folders", tags=["folders"])
@@ -19,7 +20,14 @@ def _out(db, folder: DocumentFolder) -> FolderOut:
     count = db.scalar(
         select(func.count()).select_from(Document).where(Document.folder_id == folder.id)
     )
-    return FolderOut(id=folder.id, name=folder.name, document_count=int(count or 0))
+    # A folder auto-created for a document request is flagged so the UI can label it.
+    req = db.scalars(
+        select(DocumentRequest).where(DocumentRequest.folder_id == folder.id)
+    ).first()
+    return FolderOut(
+        id=folder.id, name=folder.name, document_count=int(count or 0),
+        request_name=req.name if req else None,
+    )
 
 
 @router.get("", response_model=list[FolderOut])

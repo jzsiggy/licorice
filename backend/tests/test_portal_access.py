@@ -4,13 +4,13 @@ import uuid
 
 from app.core.db import SessionLocal
 from app.core.portal import find_grant, grants_for_email
-from app.models.deal import Deal, DealType
+from app.models.deal import Deal
 from app.models.external import ExternalAccessGrant, ExternalRole
 
 
 def _deal(db) -> Deal:
     deal = Deal(
-        org_id="firm-test", name="D", type=DealType.buy_side_mna,
+        org_id="firm-test", name="D",
         project_email=f"{uuid.uuid4().hex}@x.com",
     )
     db.add(deal)

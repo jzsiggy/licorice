@@ -61,9 +61,8 @@ export interface Deal {
   id: string;
   org_id: string;
   name: string;
-  type: "buy_side_mna" | "sell_side_mna";
-  stage: string;
-  status: string;
+  assistant_name: string | null;
+  context: string | null;
   project_email: string;
   review_gate_threshold: number;
   created_at: string;
@@ -93,7 +92,6 @@ export interface Document {
   title: string;
   current_version_id: string | null;
   folder_id: string | null;
-  kind: "diligence" | "folder";
   version_count: number;
   last_version_at: string | null;
   latest_filename: string | null;
@@ -118,6 +116,7 @@ export interface Folder {
   id: string;
   name: string;
   document_count: number;
+  request_name: string | null;
 }
 export interface RedlineSpan {
   op: "equal" | "insert" | "delete";
@@ -174,9 +173,13 @@ export interface Conversation {
 }
 export interface AssistantSource {
   label: string;
+  title: string;
+  meta: string;
+  kind: "document" | "email" | "note" | "source";
   snippet: string;
   source_type: string;
   source_id: string;
+  document_id: string | null;
 }
 export interface AssistantMessage {
   id: string;
@@ -186,61 +189,34 @@ export interface AssistantMessage {
   created_at: string;
 }
 
-// --- Phase 3: due diligence + data room ---
-export type DDCategory =
-  | "corporate"
-  | "financial"
-  | "ip"
-  | "employment"
-  | "litigation"
-  | "tax"
-  | "real_estate";
-export type DDStatus = "open" | "in_review" | "satisfied" | "flagged";
-export type Severity = "low" | "medium" | "high" | "critical";
-export interface DocRef {
+// --- Document requests (data room) ---
+export interface RequestDoc {
   document_id: string;
   version_id: string;
   version_no: number;
+  version_count: number;
   title: string;
   filename: string;
+  content_type: string | null;
+  description: string | null; // AI "what this document is" summary
+  created_at: string;
 }
-export interface DDItem {
+export interface RequestItem {
   id: string;
-  deal_id: string;
-  category: DDCategory;
   title: string;
   description: string | null;
-  status: DDStatus;
-  priority: "low" | "medium" | "high";
-  assignee: string | null;
-  uploader_note: string | null;
-  not_applicable: boolean;
-  documents: DocRef[];
-  pending_candidates: number;
-  finding_count: number;
-  created_at: string;
+  documents: RequestDoc[];
 }
-export interface Candidate {
-  id: string;
-  dd_item_id: string;
-  document_version_id: string | null;
-  document_id: string | null;
-  severity: Severity;
-  note: string;
-  location: string | null;
-  status: string;
-  created_at: string;
+export interface RequestItemInput {
+  title: string;
+  description: string | null;
 }
-export interface Finding {
+export interface DocumentRequest {
   id: string;
-  dd_item_id: string;
-  item_title: string;
-  category: DDCategory;
-  severity: Severity;
-  note: string;
-  location: string | null;
-  document_id: string | null;
-  document_version_id: string | null;
+  deal_id: string;
+  name: string;
+  folder_id: string | null;
+  items: RequestItem[];
   created_at: string;
 }
 export interface Grant {
@@ -263,13 +239,3 @@ export interface PendingAnswer {
   sensitivity_score: number | null;
   created_at: string;
 }
-
-export const CATEGORY_LABELS: Record<DDCategory, string> = {
-  corporate: "Corporate",
-  financial: "Financial",
-  ip: "Intellectual property",
-  employment: "Employment",
-  litigation: "Litigation",
-  tax: "Tax",
-  real_estate: "Real estate",
-};

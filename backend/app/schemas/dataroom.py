@@ -3,8 +3,6 @@ from datetime import datetime
 
 from pydantic import BaseModel, EmailStr
 
-from app.models.diligence import DDCategory, DDStatus
-
 
 class GrantIn(BaseModel):
     email: EmailStr
@@ -23,44 +21,33 @@ class GrantOut(BaseModel):
     created_at: datetime
 
 
-class PortalEnvelope(BaseModel):
-    role: str  # data_room_uploader | client — tells the portal UI what to render
-    deal_name: str
-    email: str
+# --- Portal (guest) data-room view, scoped to one request ---
 
 
-class PortalRequest(BaseModel):
+class PortalItem(BaseModel):
     id: uuid.UUID
-    category: DDCategory
     title: str
     description: str | None
-    status: DDStatus
-    uploader_note: str | None = None
-    not_applicable: bool = False
-
-
-class RequestUpdateIn(BaseModel):
-    """The data-room uploader's response to a request: a note and/or N/A flag."""
-
-    note: str | None = None
-    not_applicable: bool | None = None
 
 
 class PortalUpload(BaseModel):
-    """One uploaded document (latest version), with its version count, for a request."""
+    """One uploaded document (latest version), with its version count, for an item."""
 
     document_id: uuid.UUID
-    version_id: uuid.UUID  # latest version
-    version_no: int  # latest version number
+    version_id: uuid.UUID
+    version_no: int
     version_count: int
     filename: str
     content_type: str | None
-    dd_item_id: uuid.UUID | None
-    created_at: datetime  # latest version's timestamp
+    item_id: uuid.UUID | None
+    created_at: datetime
 
 
-class PortalView(BaseModel):
+class PortalRequestView(BaseModel):
+    request_id: uuid.UUID
+    request_name: str
+    deal_id: uuid.UUID
     deal_name: str
     uploader_email: str
-    requests: list[PortalRequest]
+    items: list[PortalItem]
     uploads: list[PortalUpload]

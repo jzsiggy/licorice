@@ -28,6 +28,8 @@ class MessageOut(BaseModel):
 
 class AskIn(BaseModel):
     content: str
+    # Document versions attached to this question, brought in as top context.
+    attachment_version_ids: list[uuid.UUID] = []
 
 
 class DraftIn(BaseModel):

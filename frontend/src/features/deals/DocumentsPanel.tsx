@@ -3,17 +3,28 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Document, type Folder } from "../../lib/api";
 import { uploadVersion } from "../../lib/upload";
 import { DealDocumentPreview } from "../../components/DealDocumentPreview";
-import { DocumentThumbnail } from "../../components/DocumentThumbnail";
+import { DocumentThumbnail, PendingThumbnail } from "../../components/DocumentThumbnail";
+import { EmptyState, EmptyIcons, LineIcon } from "../../components/EmptyState";
 import { RailButton } from "../../components/Sidebar";
 import { UploadButton } from "../../components/UploadButton";
+import { useFileDrop } from "../../lib/useFileDrop";
 
-const DD_KEY = "__dd__";
-const UNFILED_KEY = "__unfiled__";
+const ALL_KEY = "__all__";
+
+interface PendingUpload {
+  id: string;
+  name: string;
+  contentType: string | null;
+  folderId: string | null;
+}
+
+type UploadVars = { id: string; file: File; folderId: string | null };
 
 export function DocumentsPanel({ dealId }: { dealId: string }) {
   const qc = useQueryClient();
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<Document | null>(null);
+  const [pending, setPending] = useState<PendingUpload[]>([]);
 
   const { data: documents } = useQuery({
     queryKey: ["documents", dealId],
@@ -25,11 +36,12 @@ export function DocumentsPanel({ dealId }: { dealId: string }) {
   });
 
   const docs = documents ?? [];
-  const diligence = docs.filter((d) => d.kind === "diligence");
-  const unfiled = docs.filter((d) => d.kind !== "diligence" && !d.folder_id);
-
-  // The active folder; default to the first custom folder, else Due diligence.
-  const active = selectedFolder ?? (folders?.[0]?.id ?? DD_KEY);
+  const folderList = folders ?? [];
+  // Default to "All documents"; selecting a folder narrows to it.
+  const active = selectedFolder ?? ALL_KEY;
+  // Where an area drop / Upload sends files: null in All (backend AI-files it),
+  // else the selected folder.
+  const targetFolderId = active === ALL_KEY ? null : active;
 
   const createFolder = useMutation({
     mutationFn: (name: string) =>
@@ -41,60 +53,58 @@ export function DocumentsPanel({ dealId }: { dealId: string }) {
   });
 
   const upload = useMutation({
-    mutationFn: (file: File) =>
-      uploadVersion(dealId, file, {
-        title: file.name,
-        folderId: active === UNFILED_KEY ? null : active,
-      }),
+    mutationFn: ({ file, folderId }: UploadVars) =>
+      uploadVersion(dealId, file, { title: file.name, folderId }),
+    // Show an optimistic pending tile immediately; drop it once the real one lands.
+    onMutate: ({ id, file, folderId }: UploadVars) =>
+      setPending((p) => [...p, { id, name: file.name, contentType: file.type || null, folderId }]),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["documents", dealId] });
       qc.invalidateQueries({ queryKey: ["folders", dealId] });
     },
+    onSettled: (_d, _e, { id }: UploadVars) =>
+      setPending((p) => p.filter((x) => x.id !== id)),
   });
+  const startUpload = (file: File, folderId: string | null) =>
+    upload.mutate({ id: crypto.randomUUID(), file, folderId });
+  const uploadFiles = (files: File[], folderId: string | null) =>
+    files.forEach((file) => startUpload(file, folderId));
 
-  const isDD = active === DD_KEY;
-  const visible = useMemo(() => {
-    if (isDD) return diligence;
-    if (active === UNFILED_KEY) return unfiled;
-    return docs.filter((d) => d.folder_id === active);
-  }, [active, isDD, docs, diligence, unfiled]);
+  const visible = useMemo(
+    () => (active === ALL_KEY ? docs : docs.filter((d) => d.folder_id === active)),
+    [active, docs],
+  );
+  // Pending tiles show in "All" and in the folder they were dropped on.
+  const visiblePending = useMemo(
+    () => (active === ALL_KEY ? pending : pending.filter((p) => p.folderId === active)),
+    [active, pending],
+  );
+  const activeLabel =
+    active === ALL_KEY ? "All documents" : folderList.find((f) => f.id === active)?.name ?? "Documents";
 
-  const activeLabel = isDD
-    ? "Due diligence"
-    : active === UNFILED_KEY
-      ? "Unfiled"
-      : folders?.find((f) => f.id === active)?.name ?? "Documents";
+  const drop = useFileDrop((files) => uploadFiles(files, targetFolderId));
 
   return (
-    <div className="flex gap-6">
+    <div className="flex min-h-full gap-6">
       {/* Folder rail */}
       <aside className="w-52 shrink-0">
         <div className="eyebrow mb-2 text-brass-500">Folders</div>
         <nav className="space-y-0.5">
           <RailButton
-            active={isDD}
-            onClick={() => setSelectedFolder(DD_KEY)}
-            title="Due diligence"
-            subtitle="From the data room"
-            badge={diligence.length}
+            active={active === ALL_KEY}
+            onClick={() => setSelectedFolder(ALL_KEY)}
+            title="All documents"
+            badge={docs.length}
           />
-          {folders?.map((f) => (
-            <RailButton
+          {folderList.map((f) => (
+            <FolderRailItem
               key={f.id}
+              folder={f}
               active={active === f.id}
               onClick={() => setSelectedFolder(f.id)}
-              title={f.name}
-              badge={f.document_count}
+              onDropFiles={(files) => uploadFiles(files, f.id)}
             />
           ))}
-          {unfiled.length > 0 && (
-            <RailButton
-              active={active === UNFILED_KEY}
-              onClick={() => setSelectedFolder(UNFILED_KEY)}
-              title="Unfiled"
-              badge={unfiled.length}
-            />
-          )}
         </nav>
         <button
           onClick={() => {
@@ -107,28 +117,45 @@ export function DocumentsPanel({ dealId }: { dealId: string }) {
         </button>
       </aside>
 
-      {/* Documents in the active folder */}
-      <section className="min-w-0 flex-1">
+      {/* Documents in the active folder — also a drop target */}
+      <section {...drop.handlers} className="flex min-w-0 flex-1 flex-col">
         <div className="mb-4 flex items-center justify-between">
-          <div>
-            <h2 className="font-serif text-xl text-accent-900">{activeLabel}</h2>
-            {isDD && (
-              <p className="text-xs text-ink-700/55">
-                Uploaded by the other side through the data room — read-only here.
-              </p>
-            )}
-          </div>
-          {!isDD && (
-            <UploadButton onPick={(f) => upload.mutate(f)} busy={upload.isPending} label="Upload document" />
-          )}
+          <h2 className="font-serif text-xl text-accent-900">{activeLabel}</h2>
+          <UploadButton
+            onPick={(f) => startUpload(f, targetFolderId)}
+            busy={upload.isPending}
+            label="Upload document"
+          />
         </div>
 
-        {visible.length === 0 ? (
-          <p className="text-sm text-ink-700/50">
-            {isDD ? "No documents have come through the data room yet." : "No documents in this folder yet."}
-          </p>
+        {drop.dragging ? (
+          <div className="flex flex-1 items-center justify-center rounded-xl border-2 border-dashed border-accent-300 bg-accent-50/50 text-center text-sm font-medium text-accent-700">
+            {active === ALL_KEY ? "Drop to upload — we'll file it for you" : `Drop to upload to “${activeLabel}”`}
+          </div>
+        ) : visible.length === 0 && visiblePending.length === 0 ? (
+          <EmptyState
+            tall
+            icon={<LineIcon>{EmptyIcons.document}</LineIcon>}
+            eyebrow={active === ALL_KEY ? "Documents" : activeLabel}
+            title={active === ALL_KEY ? "No documents yet" : "This folder is empty"}
+            description={
+              active === ALL_KEY
+                ? "Drag files anywhere in this panel and we'll file them automatically, or upload one to get started."
+                : `Drag files here to add them to “${activeLabel}”, or use Upload.`
+            }
+            action={
+              <UploadButton
+                onPick={(f) => startUpload(f, targetFolderId)}
+                busy={upload.isPending}
+                label="Upload document"
+              />
+            }
+          />
         ) : (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {visiblePending.map((p) => (
+              <PendingThumbnail key={p.id} filename={p.name} contentType={p.contentType} />
+            ))}
             {visible.map((d) => (
               <DocumentThumbnail
                 key={d.id}
@@ -148,6 +175,32 @@ export function DocumentsPanel({ dealId }: { dealId: string }) {
       {previewDoc && (
         <AttorneyPreview dealId={dealId} doc={previewDoc} onClose={() => setPreviewDoc(null)} />
       )}
+    </div>
+  );
+}
+
+/** A folder in the rail that's also a drop target → uploads straight into it. */
+function FolderRailItem({
+  folder,
+  active,
+  onClick,
+  onDropFiles,
+}: {
+  folder: Folder;
+  active: boolean;
+  onClick: () => void;
+  onDropFiles: (files: File[]) => void;
+}) {
+  const drop = useFileDrop(onDropFiles);
+  return (
+    <div {...drop.handlers} className={`rounded-lg transition ${drop.dragging ? "ring-2 ring-accent-400" : ""}`}>
+      <RailButton
+        active={active}
+        onClick={onClick}
+        title={folder.name}
+        subtitle={drop.dragging ? "Drop to add" : folder.request_name ? "From a request" : undefined}
+        badge={folder.document_count}
+      />
     </div>
   );
 }

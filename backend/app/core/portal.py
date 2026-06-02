@@ -93,7 +93,11 @@ def grants_for_email(db: Session, email: str) -> list[ExternalAccessGrant]:
 
 
 def find_grant(db: Session, email: str, deal_id, role: ExternalRole) -> ExternalAccessGrant | None:
-    """The active grant authorizing this email for (deal, role), or None."""
+    """The active grant authorizing this email for (deal, role), or None.
+
+    Used for deal-scoped roles (client chat). Data-room uploads are request-scoped —
+    see ``resolve_request_grant``.
+    """
     grant = db.scalars(
         select(ExternalAccessGrant).where(
             func.lower(ExternalAccessGrant.email) == email,
@@ -107,5 +111,19 @@ def find_grant(db: Session, email: str, deal_id, role: ExternalRole) -> External
 def resolve_grant(db: Session, email: str, deal_id, role: ExternalRole) -> ExternalAccessGrant:
     grant = find_grant(db, email, deal_id, role)
     if grant is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You don't have access here")
+    return grant
+
+
+def resolve_request_grant(db: Session, email: str, request_id) -> ExternalAccessGrant:
+    """The active data-room uploader grant authorizing this email for one request."""
+    grant = db.scalars(
+        select(ExternalAccessGrant).where(
+            func.lower(ExternalAccessGrant.email) == email,
+            ExternalAccessGrant.request_id == request_id,
+            ExternalAccessGrant.role == ExternalRole.data_room_uploader,
+        )
+    ).first()
+    if grant is None or not _active(grant):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You don't have access here")
     return grant

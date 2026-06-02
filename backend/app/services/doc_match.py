@@ -34,8 +34,13 @@ _SYSTEM = (
 )
 
 
-def _candidates(db: Session, deal_id: uuid.UUID) -> list[tuple[Document, str]]:
-    docs = db.scalars(select(Document).where(Document.deal_id == deal_id)).all()
+def _candidates(
+    db: Session, deal_id: uuid.UUID, folder_id: uuid.UUID | None = None
+) -> list[tuple[Document, str]]:
+    stmt = select(Document).where(Document.deal_id == deal_id)
+    if folder_id is not None:
+        stmt = stmt.where(Document.folder_id == folder_id)
+    docs = db.scalars(stmt).all()
     out: list[tuple[Document, str]] = []
     for doc in docs:
         if not doc.current_version_id:
@@ -86,12 +91,25 @@ def _embedding_match(text: str, candidates: list[tuple[Document, str]]) -> Docum
 
 
 def find_matching_document(
-    db: Session, deal_id: uuid.UUID, text: str | None, filename: str | None = None
+    db: Session,
+    deal_id: uuid.UUID,
+    text: str | None,
+    filename: str | None = None,
+    *,
+    folder_id: uuid.UUID | None = None,
+    exclude_id: uuid.UUID | None = None,
 ) -> Document | None:
-    """Existing document this content revises, or None for a new document."""
+    """Existing document this content revises, or None for a new document.
+
+    ``folder_id`` narrows the candidate set to one folder (e.g. data-room uploads
+    only match within their request's folder). ``exclude_id`` drops a document from
+    consideration — used to skip the empty placeholder a manual upload just created.
+    """
     if not (text or "").strip():
         return None
-    candidates = _candidates(db, deal_id)
+    candidates = [
+        c for c in _candidates(db, deal_id, folder_id) if c[0].id != exclude_id
+    ]
     if not candidates:
         return None
 

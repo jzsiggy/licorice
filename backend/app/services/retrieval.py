@@ -28,20 +28,44 @@ _SYSTEM = (
 )
 
 
-def _source_label(db: Session, emb: Embedding) -> str:
+def _source_info(db: Session, emb: Embedding) -> dict:
+    """Structured display fields for a retrieved chunk so the UI can render a source
+    card by type: {kind, title, meta, label, document_id}."""
     if emb.source_type == SourceType.document_version:
         ver = db.get(DocumentVersion, emb.source_id)
-        if ver:
-            doc = db.get(Document, ver.document_id)
-            return f"document: {doc.title if doc else 'Untitled'} v{ver.version_no}"
-        return "document"
+        doc = db.get(Document, ver.document_id) if ver else None
+        title = (doc.title if doc else None) or (ver.filename if ver else "Document")
+        return {
+            "kind": "document",
+            "title": title,
+            "meta": f"Version {ver.version_no}" if ver else "",
+            "label": f"document: {title} v{ver.version_no}" if ver else "document",
+            "document_id": str(ver.document_id) if ver else None,
+        }
     if emb.source_type == SourceType.email:
         em = db.get(Email, emb.source_id)
-        return f"email: {em.subject} (from {em.from_email})" if em else "email"
+        subject = (em.subject if em else None) or "(no subject)"
+        return {
+            "kind": "email",
+            "title": subject,
+            "meta": f"From {em.from_email}" if em else "",
+            "label": f"email: {subject} (from {em.from_email})" if em else "email",
+            "document_id": None,
+        }
     if emb.source_type == SourceType.touchpoint:
         tp = db.get(Touchpoint, emb.source_id)
-        return f"{tp.type.value}: {tp.title}" if tp else "note"
-    return str(emb.source_type)
+        return {
+            "kind": "note",
+            "title": tp.title if tp else "Note",
+            "meta": tp.type.value.capitalize() if tp else "Note",
+            "label": f"{tp.type.value}: {tp.title}" if tp else "note",
+            "document_id": None,
+        }
+    return {"kind": "source", "title": str(emb.source_type), "meta": "", "label": str(emb.source_type), "document_id": None}
+
+
+def _source_label(db: Session, emb: Embedding) -> str:
+    return _source_info(db, emb)["label"]
 
 
 def retrieve(db: Session, deal_id: uuid.UUID, query: str, k: int = 8) -> list[Embedding]:
@@ -60,33 +84,72 @@ def _deal_context(db: Session, deal: Deal) -> str:
     parties = db.scalars(select(Party).where(Party.deal_id == deal.id)).all()
     party_lines = "; ".join(f"{p.name} ({p.role})" for p in parties) or "none recorded"
     return (
-        f"DEAL: {deal.name} — type {deal.type.value}, stage {deal.stage}, "
-        f"status {deal.status}\nPARTIES: {party_lines}"
+        f"PROJECT: {deal.name}\n"
+        f"CONTEXT: {deal.context or '(no context provided)'}\n"
+        f"PARTIES: {party_lines}"
     )
 
 
-def answer(db: Session, deal: Deal, query: str, k: int = 8) -> dict:
-    """Returns {"answer": str, "sources": [{"label","snippet","source_type","source_id"}]}."""
-    hits = retrieve(db, deal.id, query, k)
-    sources = []
-    context_blocks = []
-    for i, emb in enumerate(hits, start=1):
-        label = _source_label(db, emb)
-        context_blocks.append(f"[{i}] ({label})\n{emb.text}")
-        sources.append(
-            {
-                "label": label,
-                "snippet": emb.text[:240],
-                "source_type": emb.source_type.value,
-                "source_id": str(emb.source_id),
-            }
-        )
+def _attached_items(db: Session, deal: Deal, version_ids) -> list[tuple[dict, str]]:
+    """Context items for documents the user attached to the question (shown first)."""
+    items = []
+    for vid in version_ids or []:
+        ver = db.get(DocumentVersion, vid)
+        if not ver or ver.deal_id != deal.id or not ver.extracted_text:
+            continue
+        doc = db.get(Document, ver.document_id)
+        title = (doc.title if doc else None) or ver.filename
+        info = {
+            "kind": "document",
+            "title": title,
+            "meta": f"Attached · Version {ver.version_no}",
+            "label": f"attached: {title}",
+            "document_id": str(ver.document_id),
+            "source_type": "document_version",
+            "source_id": str(ver.id),
+        }
+        items.append((info, ver.extracted_text[:6000]))
+    return items
 
-    if not context_blocks:
+
+def answer(db: Session, deal: Deal, query: str, k: int = 8, attachment_version_ids=None) -> dict:
+    """Returns {"answer", "sources"}. Documents attached to the question are placed
+    first in context (and as sources), then semantically-retrieved chunks."""
+    attached = _attached_items(db, deal, attachment_version_ids)
+    attached_versions = {it[0]["source_id"] for it in attached}
+
+    items = list(attached)  # (info, text), attachments first
+    for emb in retrieve(db, deal.id, query, k):
+        # Skip a retrieved chunk if its version was already attached above.
+        if emb.source_type == SourceType.document_version and str(emb.source_id) in attached_versions:
+            continue
+        info = _source_info(db, emb)
+        info["source_type"] = emb.source_type.value
+        info["source_id"] = str(emb.source_id)
+        items.append((info, emb.text))
+
+    if not items:
         return {
             "answer": "There's no indexed content on this deal yet, so I can't answer from deal context.",
             "sources": [],
         }
+
+    sources = []
+    context_blocks = []
+    for i, (info, text) in enumerate(items, start=1):
+        context_blocks.append(f"[{i}] ({info['label']})\n{text}")
+        sources.append(
+            {
+                "label": info["label"],
+                "title": info["title"],
+                "meta": info["meta"],
+                "kind": info["kind"],
+                "snippet": text[:600],
+                "source_type": info["source_type"],
+                "source_id": info["source_id"],
+                "document_id": info["document_id"],
+            }
+        )
 
     user = (
         f"{_deal_context(db, deal)}\n\n"
@@ -163,7 +226,7 @@ def client_answer(db: Session, deal: Deal, query: str, k: int = 6) -> dict | Non
         context_blocks.append(f"[{doc.title if doc else 'document'}]\n{emb.text}")
 
     user = (
-        f"DEAL STATUS: {deal.name} — stage {deal.stage}, status {deal.status}.\n\n"
+        f"PROJECT: {deal.name}.\n\n"
         "PUBLISHED DOCUMENTS:\n"
         + ("\n\n".join(context_blocks) if context_blocks else "(no published documents)")
         + f"\n\nCLIENT QUESTION: {query}"
