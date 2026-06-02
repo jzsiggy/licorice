@@ -22,8 +22,10 @@ class Settings(BaseSettings):
     s3_endpoint_url: str = "http://localhost:9000"
     s3_public_endpoint_url: str = "http://localhost:9000"
     s3_region: str = "us-east-1"
-    s3_access_key: str = "minioadmin"
-    s3_secret_key: str = "minioadmin"
+    # Blank by default so prod uses the ECS task role (boto3's default chain);
+    # local dev sets these to minioadmin via .env (see .env.example).
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
     s3_bucket: str = "licorice-documents"
 
     # Auth (Clerk)

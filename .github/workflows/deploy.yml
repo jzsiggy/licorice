@@ -7,11 +7,11 @@ on:
 
 # Adjust these to match your AWS resources.
 env:
-  AWS_REGION: us-east-1
-  ECR_REPOSITORY: licorice-backend
+  AWS_REGION: us-east-2
+  ECR_REPOSITORY: licorice/licorice-backend
   ECS_CLUSTER: licorice
-  ECS_WEB_SERVICE: licorice-web
-  ECS_WORKER_SERVICE: licorice-worker
+  ECS_WEB_SERVICE: licorice-web-service-2re7zj1t
+  ECS_WORKER_SERVICE: licorice-worker-service-o0q4royf
 
 jobs:
   test:
